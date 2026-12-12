@@ -1,4 +1,4 @@
-"""Stream uploads to a disposable file, then review sampled frames."""
+"""Stream uploads to a disposable file, then review sampled frames and optional dialogue."""
 
 import asyncio
 from pathlib import Path
@@ -10,16 +10,15 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .baseline import preview, review_preview
 from .media import MAX_BYTES
+from .narrative import NarrativeReview, analyze_episode, prepare
 from .providers import ProviderError
-from .schemas import Review
 from .usage import LUNA, Usage
 
 router = APIRouter()
 
 
-class ReviewResult(Review):
+class ReviewResult(NarrativeReview):
     model: str
     elapsed_seconds: float
     cost_usd: float
@@ -49,7 +48,9 @@ async def analyze(request: Request) -> ReviewResult:
                     if chunk:
                         await run_in_threadpool(file.write, chunk)
             try:
-                frames, duration = await run_in_threadpool(preview, path)
+                episode = await run_in_threadpool(
+                    prepare, path, api.settings.transcription_enabled
+                )
             except (av.FFmpegError, ValueError, IndexError, ZeroDivisionError) as exc:
                 raise HTTPException(
                     422, "Use a playable video up to 10 minutes and 4K resolution."
@@ -57,7 +58,7 @@ async def analyze(request: Request) -> ReviewResult:
         if await request.is_disconnected():
             raise HTTPException(499, "Upload canceled.")
         try:
-            review = await review_preview(api, frames, duration, usage)
+            review = await analyze_episode(api, episode, usage)
         except (ProviderError, ValidationError, KeyError) as exc:
             raise HTTPException(
                 502,

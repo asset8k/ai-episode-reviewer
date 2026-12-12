@@ -15,6 +15,9 @@ class Shot(Clip):
     # Normalized mean luma and mean absolute frame difference within the shot.
     brightness: float
     motion: float
+    still_seconds: float = 0
+    peak_residual_speed: float | None = None
+    peak_motion_time: float | None = None
 
 
 class AudioWindow(Clip):

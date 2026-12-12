@@ -133,8 +133,29 @@ def test_review_endpoint(tmp_path, monkeypatch):
     def respond(request):
         assert not list(tmp_path.glob("review-*"))
         requests.append(request)
-        parts = json.loads(request.content)["input"][0]["content"]
-        assert sum(p["type"] == "input_image" for p in parts) == 2
+        if request.url.path.endswith("/transcriptions"):
+            assert b"RIFF" in request.content
+            return httpx.Response(200, json={"text": "Come back!"})
+        body = json.loads(request.content)
+        assert body["store"] is False
+        output = body["text"]["format"]
+        assert output["strict"]
+        parts = body["input"][0]["content"]
+        assert "Come back!" in parts[0]["text"]
+        if output["schema"]["title"] == "Memory":
+            result = {
+                "premise": "A departure",
+                "characters": [],
+                "beats": [],
+                "unresolved_questions": [],
+            }
+        else:
+            assert "A departure" in parts[0]["text"]
+            result = {"shot_checks": [], "issues": []}
+        assert sum(p["type"] == "input_image" for p in parts) == 4
+        assert parts[3]["text"] == "Frame 1 at 0.900s · cut boundary"
+        assert parts[5]["text"] == "Frame 2 at 1.000s · cut boundary"
+        assert "shot 0.00-1.00s" in parts[1]["text"]
         return httpx.Response(
             200,
             json={
@@ -143,7 +164,9 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 "output": [
                     {
                         "type": "message",
-                        "content": [{"type": "output_text", "text": "[]"}],
+                        "content": [
+                            {"type": "output_text", "text": json.dumps(result)}
+                        ],
                     }
                 ],
             },
@@ -164,7 +187,10 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 response.headers["access-control-allow-origin"]
                 == "http://localhost:3000"
             )
-            assert response.json()["cost_usd"] == 0.00015
+            assert response.json()["cost_usd"] == 0.00045
+            assert response.json()["transcript_segments"] == 1
+            assert not response.json()["warnings"]
+            assert "Come back!" not in response.text
             assert response.json()["issues"] == []
             assert (
                 await client.post("/review", headers=headers, content=b"broken")
@@ -174,6 +200,67 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 await client.post("/review", headers=headers, content=data)
             ).status_code == 413
             assert not list(tmp_path.glob("review-*"))
-            assert len(requests) == 1
+            assert len(requests) == 3
 
     asyncio.run(run())
+
+
+def test_motion_and_framing():
+    from ai_episode_reviewer.media.motion import Motion, flow, similarity
+    from ai_episode_reviewer.media.vision import framing
+
+    assert [framing(x) for x in (0, 0.05, 0.2, 0.4)] == [
+        "unknown",
+        "wide",
+        "medium",
+        "close",
+    ]
+    a = np.random.default_rng(3).integers(0, 256, (96, 96), dtype=np.uint8)
+    b = np.roll(a, 3, axis=1)
+    assert similarity(a, a) == pytest.approx(1, abs=0.001)
+    assert similarity(a, b) < 0.2
+    assert flow(a, b) < 0.02
+    assert flow(a, np.vstack([b[:48], a[48:]])) > 0.02
+    assert flow(np.zeros_like(a), b) is None
+    motion = Motion()
+    for t in (0, 0.25, 0.50, 0.75, 1.0):
+        motion.update(t, a)
+    motion.update(1.25, b)
+    assert motion.longest == 1
+    assert motion.still == 0
+
+
+def test_no_models_and_frame_budget(tmp_path, monkeypatch):
+    from ai_episode_reviewer import visual_review, weights
+    from ai_episode_reviewer.media.vision import observe
+
+    monkeypatch.setattr(weights, "STORE", tmp_path)
+    (tmp_path / "face_detection_yunet_2023mar.onnx").write_bytes(b"corrupted")
+    monkeypatch.setattr(visual_review, "MAX_FRAMES", 2)
+    with media.preprocess(video(tmp_path / "test.mp4", sound=False)) as clip:
+        evidence = observe(clip)
+        assert evidence.detectors == ["SSIM", "optical flow"]
+        assert all(o.faces is None for o in evidence.shots)
+        frames = visual_review.select_frames(clip, evidence)
+        assert len(frames) == 2
+        assert frames[0].timestamp < 1 <= frames[1].timestamp
+
+
+def test_face_vectors_are_ephemeral(tmp_path, monkeypatch):
+    from ai_episode_reviewer.media import vision
+
+    def face(image, detector, recognizer, obs):
+        obs.framing = "medium"
+        return np.array([0.6, 0.8])
+
+    monkeypatch.setattr(vision, "load_models", lambda: (object(), object()))
+    monkeypatch.setattr(vision, "face_data", face)
+    with media.preprocess(video(tmp_path / "test.mp4", sound=False)) as clip:
+        evidence = vision.observe(clip)
+        a, b = evidence.shots
+        assert a.previous_similar_face is None
+        assert b.previous_similar_face == a.timestamp
+        assert b.repeated_framing == 2
+        assert all(
+            not isinstance(v, (list, np.ndarray)) for v in b.model_dump().values()
+        )

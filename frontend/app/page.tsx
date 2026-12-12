@@ -29,6 +29,8 @@ type Result = {
   cost_usd: number;
   elapsed_seconds: number;
   model: string;
+  warnings: string[];
+  transcript_segments: number;
 };
 const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 const categories: Record<string, string> = {
@@ -107,7 +109,7 @@ export default function Home() {
         method: "POST",
         body: clip.file,
         headers: { "Content-Type": "application/octet-stream" },
-        signal: AbortSignal.timeout(210000),
+        signal: AbortSignal.timeout(600000),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -168,7 +170,7 @@ export default function Home() {
         <main className="welcome">
           <h1>Review an episode</h1>
           <p>
-            Check your cut for visual defects, continuity issues and pacing.
+            Check your cut for visual defects, story gaps and pacing.
           </p>
           <section
             className={"drop glass" + (drag ? " dragging" : "")}
@@ -251,6 +253,11 @@ export default function Home() {
               </div>
               {error && <p role="alert">{error}</p>}
               <div className="list" aria-live="polite">
+                {result?.warnings?.map((warning) => (
+                  <p className="warning" key={warning}>
+                    {warning}
+                  </p>
+                ))}
                 {result?.issues.length ? (
                   result.issues.map((issue, i) => (
                     <button
@@ -278,7 +285,7 @@ export default function Home() {
                     )}
                     <h3>
                       {busy
-                        ? "Analyzing frames · " + seconds + "s"
+                        ? "Reviewing episode · " + seconds + "s"
                         : result
                           ? "No issues flagged"
                           : "Preview your cut"}
@@ -287,7 +294,7 @@ export default function Home() {
                       {busy
                         ? "You can keep watching while the review runs."
                         : result
-                          ? "The visual review found no issues in the sampled frames."
+                          ? "No findings in the material reviewed."
                           : "Start a review to see timecoded notes here."}
                     </p>
                   </div>
@@ -314,7 +321,11 @@ export default function Home() {
                       : "Start review"}
                 </button>
                 <small>
-                  Paid OpenAI request · Sampled frames only · No audio
+                  {result
+                    ? result.transcript_segments > 0
+                      ? `Dialogue included · ${result.transcript_segments} transcribed clips`
+                      : "Visual review only"
+                    : "Paid OpenAI review · Sampled frames and audio when enabled"}
                 </small>
               </div>
             </section>
@@ -332,12 +343,13 @@ export default function Home() {
         <h2>How it works</h2>
         <p>
           Choose a video to preview it locally. Start review uploads a temporary
-          copy to the backend and sends up to 180 sampled frames to OpenAI for a
-          paid visual review.
+          copy to the backend. The paid review sends sampled frames and, when
+          enabled, audio clips to OpenAI. It checks the dialogue against the
+          action and follows the story across cuts.
         </p>
         <p>
-          Select a finding to pause at that moment. Audio is excluded. Changing
-          the video or refreshing clears your findings.
+          Select a finding to pause at the sampled frame. Dialogue timing is
+          approximate. Changing the video or refreshing clears your findings.
         </p>
       </dialog>
     </>

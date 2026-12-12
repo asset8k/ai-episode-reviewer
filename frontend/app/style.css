@@ -346,6 +346,12 @@ strong {
   flex: 1;
   overflow: auto;
 }
+.warning {
+  padding: 12px 24px;
+  color: #ffe1aa;
+  background: #ffc15f0d;
+  font-size: 14px;
+}
 .empty {
   display: flex;
   flex-direction: column;

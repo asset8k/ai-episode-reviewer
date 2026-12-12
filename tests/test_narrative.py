@@ -1,0 +1,137 @@
+import asyncio
+import wave
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ai_episode_reviewer.baseline import Frame
+from ai_episode_reviewer.dialogue import (
+    AudioClip,
+    audio_context,
+    split_audio,
+    transcribe,
+)
+from ai_episode_reviewer.media.audio import RATE
+from ai_episode_reviewer.media.models import AudioWindow
+from ai_episode_reviewer.narrative import (
+    Episode,
+    Finding,
+    Findings,
+    Memory,
+    analyze_episode,
+    windows,
+)
+from ai_episode_reviewer.providers import ProviderError
+from ai_episode_reviewer.schemas import Clip, Transcript
+from ai_episode_reviewer.usage import Usage
+
+
+def test_audio_clips_preserve_clock_and_pcm(tmp_path):
+    path = tmp_path / "speech.wav"
+    pcm = b"".join(bytes([i, 0]) * (RATE // 4) for i in range(48))
+    with wave.open(str(path), "wb") as file:
+        file.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        file.writeframes(pcm)
+    levels = [-15] * 48
+    levels[16:18] = [-80] * 2
+    samples = [
+        AudioWindow(start=i / 4, end=(i + 1) / 4, rms_dbfs=x, peak_dbfs=x)
+        for i, x in enumerate(levels)
+    ]
+    media = SimpleNamespace(wav=path, audio_windows=samples)
+    clips = split_audio(media)
+    assert clips[0].bounds == Clip(start=0, end=4.5)
+    assert audio_context(samples) == [4, 4.5]
+    reconstructed = bytearray()
+    for clip in clips:
+        with wave.open(BytesIO(clip.wav)) as file:
+            assert len(reconstructed) == clip.bounds.start * RATE * 2
+            assert file.getnframes() == (clip.bounds.end - clip.bounds.start) * RATE
+            reconstructed.extend(file.readframes(file.getnframes()))
+    assert reconstructed == pcm
+    for w in samples:
+        w.peak_dbfs = -90
+    assert not split_audio(media)
+    media.wav = None
+    assert not split_audio(media)
+
+
+def fake():
+    return SimpleNamespace(
+        settings=SimpleNamespace(transcription_enabled=True),
+        transcribe=AsyncMock(),
+        openai=AsyncMock(),
+    )
+
+
+def test_transcription_partial_and_stop_on_outage():
+    api = fake()
+    clips = [AudioClip(Clip(start=i, end=i + 1), b"wav") for i in range(10)]
+    line = Transcript(start=1, end=2, text="Wait!")
+    api.transcribe.side_effect = [
+        ProviderError(),
+        line,
+        ProviderError(),
+        ProviderError(),
+    ] + [ProviderError()] * 4
+    lines, failed = asyncio.run(transcribe(api, clips, Usage()))
+    assert lines == [line] and failed == 9
+    assert api.transcribe.await_count == 8
+
+
+def episode():
+    return Episode(24, [Frame(t, "image") for t in (1, 10, 11, 20)], [], [], [0, 11])
+
+
+def response(*ids):
+    return Findings(
+        shot_checks=[],
+        issues=[
+            Finding(
+                frame_id=i,
+                category="audio" if i == 0 else "story",
+                description=f"Check shot {i}",
+                critical=False,
+            )
+            for i in ids
+        ],
+    ).model_dump_json()
+
+
+def test_window_ownership_and_disabled_dialogue():
+    api = fake()
+    api.settings.transcription_enabled = False
+    video = episode()
+    video.dialogue.append(AudioClip(Clip(start=0, end=2), b"wav"))
+    assert windows(video) == [Clip(start=0, end=11), Clip(start=11, end=24)]
+    summary = Memory(
+        premise="A getaway", characters=[], beats=[], unresolved_questions=[]
+    )
+    api.openai.side_effect = [
+        summary.model_dump_json(),
+        response(0, 1, 2),
+        response(3, 2, 1, -1, 45),
+    ]
+    result = asyncio.run(analyze_episode(api, video, Usage()))
+    assert result.warnings and result.transcript_segments == 0
+    assert [i.timestamp for i in result.issues] == [10, 11, 20]
+    api.transcribe.assert_not_awaited()
+    for call in api.openai.await_args_list[1:]:
+        parts = call.args[1]
+        assert "A getaway" in parts[0]["text"]
+        assert any("Frame 1 at" in p.get("text", "") for p in parts)
+        assert any("Frame 2 at" in p.get("text", "") for p in parts)
+
+
+def test_partial_coverage_and_no_false_all_clear():
+    api = fake()
+    api.openai.side_effect = ["invalid", ProviderError(), response(2)]
+    result = asyncio.run(analyze_episode(api, episode(), Usage()))
+    assert result.issues[0].timestamp == 11
+    assert any("summary unavailable" in w for w in result.warnings)
+    assert any("0.0–11.0s" in w for w in result.warnings)
+    api.openai.side_effect = ProviderError()
+    with pytest.raises(ProviderError, match="No review windows"):
+        asyncio.run(analyze_episode(api, episode(), Usage()))

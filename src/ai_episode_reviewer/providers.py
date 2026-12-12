@@ -33,18 +33,33 @@ class Providers:
         except (httpx.RequestError, ValueError):
             raise ProviderError("Provider connection or response failed") from None
 
-    async def openai(self, model: str, content: list[dict], usage: Usage) -> str:
+    async def openai(
+        self,
+        model: str,
+        content: list[dict],
+        usage: Usage,
+        *,
+        schema: dict | None = None,
+    ) -> str:
         if model not in (LUNA, TERRA):
             raise ValueError("Unsupported review model")
-        result = await self._post(
-            "https://api.openai.com/v1/responses",
-            json={
-                "model": model,
-                "input": [{"role": "user", "content": content}],
-                "store": False,
-                "max_output_tokens": 4096,
-            },
-        )
+        payload = {
+            "model": model,
+            "input": [{"role": "user", "content": content}],
+            "store": False,
+            "max_output_tokens": 4096,
+        }
+        if schema is not None:
+            payload["reasoning"] = {"effort": "low"}
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "episode",
+                    "strict": True,
+                    "schema": schema,
+                }
+            }
+        result = await self._post("https://api.openai.com/v1/responses", json=payload)
         counts = result["usage"]
         usage.tokens(model, counts["input_tokens"], counts["output_tokens"])
         text = "".join(

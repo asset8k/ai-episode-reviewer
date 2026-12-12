@@ -1,6 +1,6 @@
 # AI Episode Reviewer
 
-A tool for reviewing AI-generated microdramas. It flags potential issues in video and audio and links each finding to the moment an editor should check.
+A tool for reviewing AI-generated microdramas. It flags potential visual and editorial issues and links each finding to the moment an editor should check.
 
 ## Local development
 
@@ -13,7 +13,7 @@ uv run ai-episode-reviewer
 
 Open [the health check](http://127.0.0.1:8000/health) to verify startup. It checks configuration locally without contacting OpenAI. Keep this process running while using the web interface.
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Set `TRANSCRIPTION_ENABLED=false` to skip OpenAI transcription. Clip timestamps describe the input window, so individual word timing is approximate.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Audio transcription defaults to on. Set `TRANSCRIPTION_ENABLED=false` and restart the API to exclude audio from OpenAI requests.
 
 Run `uv run pytest -q` and `uv run ruff check src tests` for offline checks. Tests simulate provider responses.
 
@@ -27,7 +27,7 @@ npm ci
 npm run dev
 ```
 
-Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for sampled frames. The current baseline excludes audio. Click any finding to pause the video at its timestamp. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
+Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for reviewing sampled frames and transcribing audio when enabled. Click any finding to pause the video at its timestamp. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
 
 For a production build check run `npm run build`. With the API and UI running, `node tests/smoke.mjs /absolute/path/to/clip.mp4` runs a Chrome test with mocked review results. Use a playable H.264 video longer than three seconds. The test writes screenshots to the ignored `tmp/ui` directory.
 
@@ -57,6 +57,22 @@ Provisional matching considers notes within ±3 seconds, normalizes synonyms and
 
 For final evaluation, inspect the footage and candidate pairs. Add a `decisions` array to every run record and score again. In prediction order, enter a one-based note number for the same issue, `"valid_extra"` for a useful independent finding, or `"incorrect"` for an error or duplicate. Each reference can count once. A valid extra improves actionable precision and earns no reference recall credit. Reference F1 uses reference precision. Timing metrics use matched pairs only. Undefined metrics are null. Summary ratios pool counts across cuts.
 
+## Local computer vision
+
+Run `uv run python -m ai_episode_reviewer.weights` once to install [YuNet and SFace from OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models). Downloads are pinned and verified with SHA-256. The default destination is the ignored `.models/` directory. Set the environment variable `REVIEW_MODEL_DIR` to use another directory. For deployment, install at build time. No weights are fetched during requests. Missing or invalid weights disable the corresponding face analysis.
+
+The web reviewer selects up to 180 unique JPEGs for Luna. It prioritizes shot midpoints, then adds adjacent frame pairs around changes in brightness and motion. Optical flow measures local movement after subtracting overall translation. SSIM estimates stillness and recurring compositions. YuNet estimates framing from the largest visible face. SFace suggests earlier single-face views to compare. These cues are approximate. Face vectors stay in memory for the current cut. The visual prompt includes the selected images, timing and textual cues.
+
+Run `uv run python -m benchmarks.vision` with the private split manifest to measure development cuts without API calls. The process peak includes all cuts so far. The one-request baseline below remains separate for comparison.
+
+## Dialogue and story review
+
+FastAPI removes the temporary upload and extracted files before making provider calls. When enabled, the backend sends 16 kHz mono WAV clips to GPT Transcribe, splitting near quiet moments about five seconds apart and skipping effectively silent clips. Times identify a clip, so a line may start anywhere within its interval. The reviewer cannot reliably assess vocal delivery, pronunciation or lip sync.
+
+GPT-6 Luna builds a short episode summary from the transcript and a subset of the frames. It then checks roughly 12-second sequences with four seconds of neighboring context on each side. Some images are billed more than once. Each finding must refer to a sampled frame inside the target interval. The interface reports partial coverage and transcription failures. If every sequence fails, the API returns an error. The response excludes the full transcript and internal summary.
+
+Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results under `benchmarks/private/narrative.json`. Completed cuts are skipped on restart. Move the previous results to another private filename before testing a new configuration. Score with `uv run python -m benchmarks score benchmarks/private/narrative.json`.
+
 ## Offline video preprocessing
 
 ```sh
@@ -75,6 +91,6 @@ Run `uv run python -m benchmarks.baseline` to check the three development previe
 
 Adding `--live` sends those images to OpenAI GPT-6 Luna at low detail and incurs API charges. Only use it with permission to process the footage. Completed cuts are saved in `benchmarks/private/luna-baseline.json` and skipped on restart. Move that file to a new private name before changing models or prompts. Score a complete run with `uv run python -m benchmarks score benchmarks/private/luna-baseline.json`.
 
-### Two-minute cost example
+## Estimating review cost
 
-At [standard API prices](https://developers.openai.com/api/docs/pricing), one Luna pass with 125,000 input and 4,096 output tokens costs $0.014548. A targeted Terra pass with 35,000 input and 4,096 output tokens adds $0.05548. Two minutes of [transcription](https://developers.openai.com/api/docs/models/gpt-transcribe) add $0.009. The combined estimate is $0.079028. These are planning allowances. The baseline only calls Luna. Actual image token usage and extra calls can change the total.
+The API sums the input and output tokens from all Luna responses and the duration of successfully transcribed clips. For example, 125,000 input tokens and 12,000 output tokens at the [configured standard rates](https://developers.openai.com/api/docs/pricing) cost $0.0185. Two minutes of [transcription](https://developers.openai.com/api/docs/models/gpt-transcribe) add $0.009, for $0.0275 before hosting. This example is illustrative. Duration, shot count, model output and incomplete requests can affect billing. The web reviewer uses Luna and GPT Transcribe only.

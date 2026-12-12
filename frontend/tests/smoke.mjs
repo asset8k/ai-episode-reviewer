@@ -24,6 +24,8 @@ try {
         ],
         model: "gpt-6-luna",
         elapsed_seconds: 12.5,
+        warnings: ["Dialogue coverage is incomplete."],
+        transcript_segments: 2,
         cost_usd: 0.004,
       },
     });
@@ -35,7 +37,10 @@ try {
   await page.getByRole("button", { name: "How it works" }).click();
   await page.getByRole("button", { name: "Close" }).click();
   await page.locator("input").setInputFiles(process.argv[2]);
+  await page.getByText(/Sampled frames and audio/).waitFor();
   await page.getByRole("button", { name: "Start review" }).click();
+  await page.getByText(/2 transcribed clips/).waitFor();
+  await page.getByText(/incomplete/).waitFor();
   await page.locator(".finding").click();
   await page.waitForFunction(
     () =>

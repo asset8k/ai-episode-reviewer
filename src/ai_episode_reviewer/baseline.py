@@ -31,6 +31,7 @@ Avoid duplicates and generic suggestions."""
 class Frame:
     timestamp: float
     url: str
+    context: str = ""
 
 
 def preview(path: Path) -> tuple[list[Frame], float]:
@@ -100,10 +101,18 @@ async def review_preview(
             "text": PROMPT + f" All timestamps must be below {duration:.3f} seconds.",
         }
     ]
+    if any(sample.context for sample in frames):
+        content[0]["text"] += (
+            " Shot measurements are approximate cues only. Compare the images before flagging a problem. "
+            "Similar framing, movement, stillness or face matches alone are not defects. Check whether changes are motivated by the scene."
+        )
     for sample in frames:
         content.extend(
             [
-                {"type": "input_text", "text": f"{sample.timestamp:.3f}s"},
+                {
+                    "type": "input_text",
+                    "text": f"{sample.timestamp:.3f}s {sample.context}".strip(),
+                },
                 {"type": "input_image", "image_url": sample.url, "detail": "low"},
             ]
         )

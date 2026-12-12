@@ -27,3 +27,4 @@ node_modules/
 .next/
 frontend/out/
 *.tsbuildinfo
+/.models/

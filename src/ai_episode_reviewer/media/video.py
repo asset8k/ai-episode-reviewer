@@ -9,6 +9,7 @@ from scenedetect import FrameTimecode
 from scenedetect.detectors import AdaptiveDetector
 
 from .models import Keyframe, Shot
+from .motion import Motion
 
 
 @dataclass
@@ -45,9 +46,11 @@ class ShotBuilder:
         self.last: Sample | None = None
         self.luma = self.diff = 0.0
         self.count = 0
+        self.motion = Motion()
 
     def add(self, sample: Sample):
         if not self.samples or sample.time - self.samples[-1][0] >= 0.20:
+            self.motion.update(sample.time, sample.gray)
             self.samples.append((sample.time, encode(sample)))
         self.luma += cv2.mean(sample.gray)[0]
         if self.last:
@@ -78,6 +81,9 @@ class ShotBuilder:
             first=save(0),
             middle=save(mid),
             last=save(len(self.samples) - 1),
+            still_seconds=self.motion.longest,
+            peak_residual_speed=self.motion.peak,
+            peak_motion_time=self.motion.peak_time,
             brightness=self.luma / (255 * self.count),
             motion=self.diff / (255 * max(1, self.count - 1)),
         )

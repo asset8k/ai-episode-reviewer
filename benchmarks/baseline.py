@@ -10,14 +10,16 @@ import httpx
 
 from ai_episode_reviewer.baseline import preview, review_preview
 from ai_episode_reviewer.config import Settings
+from ai_episode_reviewer.narrative import analyze_episode, prepare
 from ai_episode_reviewer.providers import Providers
+from ai_episode_reviewer.schemas import Review
 from ai_episode_reviewer.usage import Usage
 
 from .dataset import MANIFEST, ROOT, load
 from .scoring import Run
 
 
-async def run(output: Path, live: bool):
+async def run(output: Path, live: bool, narrative: bool = False):
     if not MANIFEST.exists():
         raise ValueError("Missing private split manifest")
     videos = [c.video for c in load().values() if c.primary and c.split == "dev"]
@@ -34,12 +36,24 @@ async def run(output: Path, live: bool):
             if video in done:
                 continue
             start = perf_counter()
-            frames, duration = preview(ROOT / video)
+            if narrative:
+                episode = prepare(ROOT / video, api.settings.transcription_enabled)
+                frames, duration = episode.frames, episode.duration
+                print(len(episode.dialogue), "audio clips")
+            else:
+                frames, duration = preview(ROOT / video)
             print(video, round(duration, 2), len(frames), flush=True)
             if not live:
                 continue
             usage = Usage()
-            review = await review_preview(api, frames, duration, usage)
+            if narrative:
+                analysis = await analyze_episode(api, episode, usage)
+                print(analysis.transcript_segments, "transcribed", analysis.warnings)
+                review = Review(
+                    duration_seconds=analysis.duration_seconds, issues=analysis.issues
+                )
+            else:
+                review = await review_preview(api, frames, duration, usage)
             result = Run(
                 video=video,
                 review=review,
@@ -54,7 +68,7 @@ async def run(output: Path, live: bool):
             print(
                 len(review.issues),
                 round(result.elapsed_seconds, 2),
-                usage.charges,
+                result.cost_usd,
                 flush=True,
             )
 
@@ -64,7 +78,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Send timestamped frames to OpenAI and incur API charges",
+        help="Send sampled frames (and enabled narrative audio) to OpenAI and incur API charges",
+    )
+    parser.add_argument(
+        "--narrative", action="store_true", help="Run the full episode reviewer"
     )
     args = parser.parse_args()
-    asyncio.run(run(Path("benchmarks/private/luna-baseline.json"), args.live))
+    name = "narrative.json" if args.narrative else "luna-baseline.json"
+    asyncio.run(run(Path("benchmarks/private") / name, args.live, args.narrative))
