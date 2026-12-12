@@ -26,6 +26,7 @@ type Issue = {
 };
 type Result = {
   issues: Issue[];
+  priority_indices: number[];
   cost_usd: number;
   elapsed_seconds: number;
   model: string;
@@ -65,6 +66,10 @@ export default function Home() {
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const [active, setActive] = useState(-1);
+  const [showAll, setShowAll] = useState(false);
+  const priority = result?.priority_indices ?? [];
+  const hasMore =
+    result && priority.length > 0 && priority.length < result.issues.length;
 
   useEffect(
     () => () => {
@@ -120,7 +125,7 @@ export default function Home() {
         );
         return;
       }
-      data.issues.sort((a: Issue, b: Issue) => a.timestamp - b.timestamp);
+      setShowAll(false);
       setResult(data);
     } catch {
       setError(
@@ -249,31 +254,44 @@ export default function Home() {
               <div className="row heading">
                 <ListVideo size={23} />
                 <h2>Findings</h2>
-                {result && <strong>{result.issues.length}</strong>}
+                {hasMore ? (
+                  <div className="scope" role="group" aria-label="Filter findings">
+                    <button aria-pressed={!showAll} onClick={() => setShowAll(false)}>
+                      Priority {priority.length}
+                    </button>
+                    <button aria-pressed={showAll} onClick={() => setShowAll(true)}>
+                      All {result.issues.length}
+                    </button>
+                  </div>
+                ) : result ? (
+                  <strong>{result.issues.length}</strong>
+                ) : null}
               </div>
               {error && <p role="alert">{error}</p>}
-              <div className="list" aria-live="polite">
+              <div className="list" key={String(showAll)} aria-live="polite">
                 {result?.warnings?.map((warning) => (
                   <p className="warning" key={warning}>
                     {warning}
                   </p>
                 ))}
                 {result?.issues.length ? (
-                  result.issues.map((issue, i) => (
-                    <button
-                      className="finding"
-                      aria-pressed={active === i}
-                      key={i}
-                      onClick={() => seek(issue, i)}
-                    >
-                      <span className="row">
-                        <time>{timecode(issue.timestamp)}</time>
-                        {categories[issue.category] || issue.category}
-                        <em className={issue.severity}>{issue.severity}</em>
-                      </span>
-                      {issue.description}
-                    </button>
-                  ))
+                  result.issues.map((issue, i) =>
+                    hasMore && !showAll && !priority.includes(i) ? null : (
+                      <button
+                        className="finding"
+                        aria-pressed={active === i}
+                        key={i}
+                        onClick={() => seek(issue, i)}
+                      >
+                        <span className="row">
+                          <time>{timecode(issue.timestamp)}</time>
+                          {categories[issue.category] || issue.category}
+                          <em className={issue.severity}>{issue.severity}</em>
+                        </span>
+                        {issue.description}
+                      </button>
+                    ),
+                  )
                 ) : (
                   <div className="empty">
                     {busy ? (
@@ -348,8 +366,9 @@ export default function Home() {
           action and follows the story across cuts.
         </p>
         <p>
-          Select a finding to pause at the sampled frame. Dialogue timing is
-          approximate. Changing the video or refreshing clears your findings.
+          Select a finding to pause at the sampled frame. Choose All to include
+          lower-priority suggestions. Dialogue timing is approximate. Changing
+          the video or refreshing clears your findings.
         </p>
       </dialog>
     </>

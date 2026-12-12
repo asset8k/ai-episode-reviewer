@@ -49,6 +49,15 @@ async def run(output: Path, live: bool, narrative: bool = False):
             if narrative:
                 analysis = await analyze_episode(api, episode, usage)
                 print(analysis.transcript_segments, "transcribed", analysis.warnings)
+                for model in sorted({c.model for c in usage.charges}):
+                    calls = [c for c in usage.charges if c.model == model]
+                    print(
+                        model,
+                        len(calls),
+                        sum(c.input_tokens for c in calls),
+                        sum(c.output_tokens for c in calls),
+                        float(sum(c.usd for c in calls)),
+                    )
                 review = Review(
                     duration_seconds=analysis.duration_seconds, issues=analysis.issues
                 )
@@ -57,6 +66,7 @@ async def run(output: Path, live: bool, narrative: bool = False):
             result = Run(
                 video=video,
                 review=review,
+                priority_indices=analysis.priority_indices if narrative else None,
                 elapsed_seconds=perf_counter() - start,
                 cost_usd=float(usage.estimated_usd),
             )
@@ -84,5 +94,5 @@ if __name__ == "__main__":
         "--narrative", action="store_true", help="Run the full episode reviewer"
     )
     args = parser.parse_args()
-    name = "narrative.json" if args.narrative else "luna-baseline.json"
+    name = "specialists.json" if args.narrative else "luna-baseline.json"
     asyncio.run(run(Path("benchmarks/private") / name, args.live, args.narrative))

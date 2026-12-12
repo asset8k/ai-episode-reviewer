@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from .media import MAX_BYTES
 from .narrative import NarrativeReview, analyze_episode, prepare
 from .providers import ProviderError
-from .usage import LUNA, Usage
+from .usage import LUNA, TERRA, Usage
 
 router = APIRouter()
 
@@ -66,7 +66,9 @@ async def analyze(request: Request) -> ReviewResult:
             ) from exc
         return ReviewResult(
             **review.model_dump(),
-            model=LUNA,
+            model=f"{LUNA} + {TERRA}"
+            if any(c.model == TERRA for c in usage.charges)
+            else LUNA,
             elapsed_seconds=perf_counter() - start,
             cost_usd=float(usage.estimated_usd),
         )

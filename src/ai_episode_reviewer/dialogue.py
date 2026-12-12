@@ -18,27 +18,31 @@ class AudioClip:
     wav: bytes
 
 
-def quiet_boundary(windows: list[AudioWindow], start: int) -> int:
-    # Quarter-second windows. Favor 5s and leave at least eight windows for the tail.
-    target = start + 20
-    candidates = range(start + 15, min(start + 26, len(windows) - 8) + 1)
-    return min(
-        candidates, key=lambda end: windows[end - 1].rms_dbfs + abs(end - target) * 0.7
-    )
+def quiet_boundary(windows: list[AudioWindow], start: int, cuts: set[int]) -> int:
+    """Favor a quiet shot change near 3.5s. Leave at least 2s for the tail."""
+
+    def penalty(end: int) -> float:
+        distance = abs(end - start - 14)
+        loudness = windows[end - 1].rms_dbfs
+        return loudness + distance * 1.2 - (4 if end in cuts else 0)
+
+    candidates = range(start + 10, min(start + 20, len(windows) - 8) + 1)
+    return min(candidates, key=penalty)
 
 
 def split_audio(media: Media) -> list[AudioClip]:
-    """Prefer quieter 250 ms intervals near 5s. Skip effectively silent clips."""
+    """Split at quieter moments near shot changes. Skip effectively silent clips."""
     if media.wav is None:
         return []
+    cuts = {round(shot.start * 4) for shot in media.shots}
     clips = []
     with wave.open(str(media.wav), "rb") as source:
         windows = media.audio_windows
         start = 0
         while start < len(windows):
             end = len(windows)
-            if end - start > 28:
-                end = quiet_boundary(windows, start)
+            if end - start > 22:
+                end = quiet_boundary(windows, start, cuts)
             part = windows[start:end]
             start = end
             if max(w.peak_dbfs for w in part) < -60:

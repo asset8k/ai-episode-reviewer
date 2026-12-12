@@ -40,6 +40,7 @@ class Providers:
         usage: Usage,
         *,
         schema: dict | None = None,
+        max_tokens: int = 4096,
     ) -> str:
         if model not in (LUNA, TERRA):
             raise ValueError("Unsupported review model")
@@ -47,7 +48,7 @@ class Providers:
             "model": model,
             "input": [{"role": "user", "content": content}],
             "store": False,
-            "max_output_tokens": 4096,
+            "max_output_tokens": max_tokens,
         }
         if schema is not None:
             payload["reasoning"] = {"effort": "low"}

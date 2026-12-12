@@ -141,7 +141,9 @@ def test_review_endpoint(tmp_path, monkeypatch):
         output = body["text"]["format"]
         assert output["strict"]
         parts = body["input"][0]["content"]
-        assert "Come back!" in parts[0]["text"]
+        prompt = parts[0]["text"]
+        has_line = any("Come back!" in part.get("text", "") for part in parts)
+        terra = body["model"] == "gpt-6.1-terra"
         if output["schema"]["title"] == "Memory":
             result = {
                 "premise": "A departure",
@@ -150,12 +152,17 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 "unresolved_questions": [],
             }
         else:
-            assert "A departure" in parts[0]["text"]
-            result = {"shot_checks": [], "issues": []}
-        assert sum(p["type"] == "input_image" for p in parts) == 4
-        assert parts[3]["text"] == "Frame 1 at 0.900s · cut boundary"
-        assert parts[5]["text"] == "Frame 2 at 1.000s · cut boundary"
-        assert "shot 0.00-1.00s" in parts[1]["text"]
+            assert has_line == ("A departure" in prompt)
+            result = {"issues": []}
+        if terra:
+            assert has_line and "story editor" in prompt
+            assert body["max_output_tokens"] == 2048
+            assert sum(p["type"] == "input_image" for p in parts) == 2
+        else:
+            assert sum(p["type"] == "input_image" for p in parts) == 4
+            assert parts[3]["text"].startswith("Frame 1 at 0.900s · cut boundary")
+            assert parts[5]["text"].startswith("Frame 2 at 1.000s · cut boundary")
+            assert "shot 0.00-1.00s" in parts[1]["text"]
         return httpx.Response(
             200,
             json={
@@ -187,7 +194,8 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 response.headers["access-control-allow-origin"]
                 == "http://localhost:3000"
             )
-            assert response.json()["cost_usd"] == 0.00045
+            assert response.json()["cost_usd"] == 0.00225
+            assert "terra" in response.json()["model"]
             assert response.json()["transcript_segments"] == 1
             assert not response.json()["warnings"]
             assert "Come back!" not in response.text
@@ -200,7 +208,7 @@ def test_review_endpoint(tmp_path, monkeypatch):
                 await client.post("/review", headers=headers, content=data)
             ).status_code == 413
             assert not list(tmp_path.glob("review-*"))
-            assert len(requests) == 3
+            assert len(requests) == 6
 
     asyncio.run(run())
 

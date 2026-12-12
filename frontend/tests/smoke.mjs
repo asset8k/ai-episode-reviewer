@@ -14,7 +14,14 @@ try {
     requests++;
     await route.fulfill({
       json: {
+        priority_indices: [1],
         issues: [
+          {
+            timestamp: 1.2,
+            category: "story",
+            severity: "minor",
+            description: "Hold the reaction.",
+          },
           {
             timestamp: 2.2,
             category: "continuity",
@@ -47,6 +54,12 @@ try {
       !document.querySelector("video").seeking &&
       Math.abs(document.querySelector("video").currentTime - 2.2) < 0.05,
   );
+  assert.equal(await page.locator(".finding").count(), 1);
+  await page.getByRole("button", { name: "All 2" }).click();
+  assert.equal(await page.locator(".finding").count(), 2);
+  await page.getByText("Hold the reaction.").click();
+  await page.getByRole("button", { name: "Priority 1" }).click();
+  assert.equal(await page.locator(".finding").count(), 1);
   assert.equal(requests, 1);
   await page.screenshot({ path: "../tmp/ui/review.png" });
   await page.setViewportSize({ width: 390, height: 844 });

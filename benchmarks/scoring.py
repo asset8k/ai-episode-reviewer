@@ -21,6 +21,8 @@ class Run(Schema):
     review: Review
     elapsed_seconds: float = Field(ge=0)
     cost_usd: float = Field(ge=0)
+    # Zero-based indices into review.issues, in chronological order.
+    priority_indices: list[int] | None = None
     # One decision per prediction in order. Reference IDs start at 1.
     decisions: list[Decision] | None = None
 

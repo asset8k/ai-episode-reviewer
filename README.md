@@ -67,11 +67,18 @@ Run `uv run python -m benchmarks.vision` with the private split manifest to meas
 
 ## Dialogue and story review
 
-FastAPI removes the temporary upload and extracted files before making provider calls. When enabled, the backend sends 16 kHz mono WAV clips to GPT Transcribe, splitting near quiet moments about five seconds apart and skipping effectively silent clips. Times identify a clip, so a line may start anywhere within its interval. The reviewer cannot reliably assess vocal delivery, pronunciation or lip sync.
+FastAPI removes the temporary upload and extracted files before making provider calls. When enabled, the backend sends 16 kHz mono WAV clips to GPT Transcribe, favoring quiet moments and shot changes about 3.5 seconds apart and skipping effectively silent clips. Each line appears beside the image nearest the center of its interval. Timestamps are approximate. The reviewer cannot reliably assess vocal delivery, pronunciation or lip sync.
 
-GPT-6 Luna builds a short episode summary from the transcript and a subset of the frames. It then checks roughly 12-second sequences with four seconds of neighboring context on each side. Some images are billed more than once. Each finding must refer to a sampled frame inside the target interval. The interface reports partial coverage and transcription failures. If every sequence fails, the API returns an error. The response excludes the full transcript and internal summary.
+GPT-6 Luna builds a compact episode reference. Four passes review the same timeline independently.
 
-Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results under `benchmarks/private/narrative.json`. Completed cuts are skipped on restart. Move the previous results to another private filename before testing a new configuration. Score with `uv run python -m benchmarks score benchmarks/private/narrative.json`.
+- GPT-6.1 Terra checks whether the action supports the dialogue and story. Each request covers up to 32 shot midpoints, with adjacent shots for context. Episodes longer than 180 seconds or with more than 96 selected midpoints use Luna for this pass to limit cost.
+- Luna checks rhythm, composition and visible performance in roughly 12-second sequences.
+- Luna compares characters, props and geography over longer overlapping sequences.
+- Luna inspects images for rendering defects in a separate pass.
+
+Only frame IDs belonging to the target interval can become findings. Luna groups duplicate notes and ranks the survivors using their text. **Priority** shows the shortlist and **All** includes the other suggestions. Ranking does not verify the underlying footage. If ranking fails, the full list remains available. The API reports partial coverage and returns an error if all review passes fail. The transcript and internal summary stay out of the response.
+
+Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges. Results and zero-based priority indices are saved in `benchmarks/private/specialists.json`. Completed cuts are skipped on restart. Move previous results to another private filename before testing a new configuration. Score with `uv run python -m benchmarks score benchmarks/private/specialists.json`. That command evaluates the complete list, including lower-priority suggestions.
 
 ## Offline video preprocessing
 
@@ -93,4 +100,4 @@ Adding `--live` sends those images to OpenAI GPT-6 Luna at low detail and incurs
 
 ## Estimating review cost
 
-The API sums the input and output tokens from all Luna responses and the duration of successfully transcribed clips. For example, 125,000 input tokens and 12,000 output tokens at the [configured standard rates](https://developers.openai.com/api/docs/pricing) cost $0.0185. Two minutes of [transcription](https://developers.openai.com/api/docs/models/gpt-transcribe) add $0.009, for $0.0275 before hosting. This example is illustrative. Duration, shot count, model output and incomplete requests can affect billing. The web reviewer uses Luna and GPT Transcribe only.
+The reviewer estimates cost from reported input and output tokens and successfully transcribed audio duration. Images can be billed multiple times across passes. At the configured [standard rates](https://developers.openai.com/api/docs/pricing), 150,000 input and 10,000 output tokens on Luna cost $0.020. A further 25,000 input and 1,000 output tokens on [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) cost $0.030. Two minutes of [transcription](https://developers.openai.com/api/docs/models/gpt-transcribe) add $0.009, for an illustrative $0.059 before hosting. Actual cost varies with duration, shot count, output and incomplete requests. There is no hard billing cap.
