@@ -2,20 +2,23 @@
 
 import asyncio
 import json
+from bisect import bisect_right
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import StrictInt, ValidationError
 
 from . import editorial
 from .baseline import Frame
 from .consolidation import consolidate
 from .dialogue import AudioClip, audio_context, split_audio, transcribe
+from .listening import listen
 from .media import preprocess
 from .media.vision import observe
 from .providers import ProviderError, Providers
 from .schemas import Category, Clip, Issue, Review, Schema, Transcript
-from .usage import LUNA, TERRA, Usage
+from .usage import LUNA, RATES, TARGET_USD, TERRA, Usage
 from .verification import verify
 from .visual_review import select_frames
 
@@ -64,6 +67,20 @@ class NarrativeReview(Review):
     disputed_indices: list[int]
     transcript_segments: int
     warnings: list[str]
+
+    def chronological(self) -> "NarrativeReview":
+        """Apply the same stable sort to every index and evidence list."""
+        order = sorted(range(len(self.issues)), key=lambda i: self.issues[i].timestamp)
+        priority = set(self.priority_indices)
+        disputed = set(self.disputed_indices)
+        return self.model_copy(
+            update={
+                "issues": [self.issues[i] for i in order],
+                "evidence_seconds": [self.evidence_seconds[i] for i in order],
+                "priority_indices": [j for j, i in enumerate(order) if i in priority],
+                "disputed_indices": [j for j, i in enumerate(order) if i in disputed],
+            }
+        )
 
 
 OVERVIEW = """Create a compact continuity reference for editors of this vertical microdrama from the whole timeline.
@@ -130,28 +147,43 @@ class Pass:
 def plan(episode: Episode) -> list[Pass]:
     indexed = list(enumerate(episode.frames))
     mids = [pair for pair in indexed if pair[1].context != "cut boundary"] or indexed
-    # Keep the higher-priced story pass to at most 3 requests and 96 distinct shots.
+    # Bound Terra to four requests and split on shot starts so the preceding
+    # dialogue and the reaction belong to the same sequence where possible.
     story_model = TERRA if len(mids) <= 96 and episode.duration <= 180 else LUNA
+
+    def boundary(index: int) -> float:
+        if not index:
+            return 0
+        if index >= len(mids):
+            return episode.duration
+        time = mids[index][1].timestamp
+        cut = bisect_right(episode.cuts, time) - 1
+        if cut >= 0 and episode.cuts[cut] > mids[index - 1][1].timestamp:
+            return episode.cuts[cut]
+        return time
+
     passes = []
-    for start in range(0, len(mids), 32):
-        stop = start + 32
-        left = 0 if not start else mids[start][1].timestamp
-        right = mids[stop][1].timestamp if stop < len(mids) else episode.duration
+    for start in range(0, len(mids), 24):
+        stop = start + 24
         passes.append(
             Pass(
                 "Story",
                 editorial.STORY,
-                Clip(start=left, end=right),
+                Clip(start=boundary(start), end=boundary(stop)),
                 mids[max(0, start - 2) : stop + 2],
                 story_model,
             )
         )
     spans = windows(episode)
     for name, rubric, width, padding in [
+        ("Clarity", editorial.CLARITY, 1, 3),
         ("Rhythm", editorial.RHYTHM, 1, 3),
         ("Continuity", editorial.CONTINUITY, 3, 7),
         ("Visual defects", editorial.DEFECTS, 2, 1),
     ]:
+        if name == "Clarity" and len(mids) < 5:
+            # A single short exchange already fits in the story pass.
+            continue
         for i in range(0, len(spans), width):
             block = spans[i : i + width]
             span = Clip(start=block[0].start, end=block[-1].end)
@@ -178,7 +210,11 @@ async def inspect(
     targets = check.targets
     story = check.name in ("Story", "Rhythm")
     nearby = [
-        t for t in lines if story and t.start < span.end + 2 and t.end > span.start - 2
+        t
+        for t in lines
+        if (story or check.name == "Clarity")
+        and t.start < span.end + 2
+        and t.end > span.start - 2
     ]
     prompt = (
         f"{editorial.GUIDE}\n{check.rubric}\nEpisode duration: {episode.duration:.2f}s. "
@@ -189,7 +225,7 @@ async def inspect(
         prompt += f"\nEpisode reference: {memory}"
     if check.name == "Rhythm" and nearby:
         changes = [t for t in episode.level_changes if span.start <= t < span.end]
-        prompt += f"\nFull-mix level changes at {changes}s. Flag rushed dialogue only with evidence of unusually dense speech."
+        prompt += f"\nFull-mix level changes at {changes}s are possible edit points."
     try:
         raw = await api.openai(
             check.model,
@@ -201,11 +237,18 @@ async def inspect(
         findings = Findings.model_validate_json(raw)
     except (ProviderError, ValidationError, KeyError):
         return None
+    return grounded_issues(episode, findings.issues, targets)
+
+
+def grounded_issues(
+    episode: Episode, findings: list[Finding], targets: set[int]
+) -> list[Issue]:
+    """Bind each visual proposal to a real target frame. Only listening can report audio."""
     issues = []
-    for f in findings.issues:
+    for f in findings:
         if f.frame_id not in targets or not 0 < len(f.description) <= 500:
             continue
-        if f.category == "audio" and not nearby:
+        if f.category == "audio":
             continue
         issues.append(
             Issue(
@@ -279,7 +322,12 @@ async def analyze_episode(
     if not consolidated:
         warnings.append("Feedback consolidation unavailable. Some findings may repeat.")
     checked = await verify(
-        api, episode.frames, issues, usage, shortlist=shortlist if consolidated else []
+        api,
+        episode.frames,
+        issues,
+        usage,
+        shortlist=shortlist if consolidated else [],
+        lines=lines,
     )
     if checked.skipped_for_budget:
         warnings.append(
@@ -290,12 +338,131 @@ async def analyze_episode(
         warnings.append(
             f"Frame checks unavailable for {failed_checks} suggestions. These are marked unchecked."
         )
-    return NarrativeReview(
+    audio, warning = await listen(api, episode.dialogue, lines, usage)
+    if warning:
+        warnings.append(warning)
+    # Audio notes link to the clip start for playback. Only frame-checked edits
+    # can be promoted to Priority or have comparison frames.
+    review = NarrativeReview(
         duration_seconds=episode.duration,
-        issues=checked.issues,
+        issues=checked.issues + audio,
         priority_indices=checked.priority_indices,
-        evidence_seconds=checked.evidence_seconds,
+        evidence_seconds=checked.evidence_seconds + [[] for _ in audio],
         disputed_indices=checked.disputed_indices,
         transcript_segments=len(lines),
         warnings=warnings,
+    ).chronological()
+    return await final_cut(api, episode, review, usage)
+
+
+class FinalCut(Schema):
+    priority: list[StrictInt]
+    overlooked: list[Finding]
+
+
+async def final_cut(
+    api: Providers,
+    episode: Episode,
+    review: NarrativeReview,
+    usage: Usage,
+    *,
+    prior_usd: Decimal = Decimal(0),
+) -> NarrativeReview:
+    """Catch cross-sequence problems and prioritize grounded edits with the full cut in view."""
+    mids = [(i, f) for i, f in enumerate(episode.frames) if f.context != "cut boundary"]
+    if not 5 <= len(mids) <= 96 or episode.duration > 180:
+        return review
+    notes = [
+        [i, round(n.timestamp, 2), n.description]
+        for i, n in enumerate(review.issues)
+        if n.category != "audio"
+    ]
+    eligible = {
+        i
+        for i, _, _ in notes
+        if review.evidence_seconds[i]
+        and (
+            review.issues[i].category not in {"character_consistency", "continuity"}
+            or len(review.evidence_seconds[i]) >= 2
+        )
+    }
+    prompt = (
+        editorial.FINAL_CUT
+        + "\nExisting edits [note ID, seconds, text]: "
+        + json.dumps(notes, ensure_ascii=False)
+        + f"\nEligible note IDs: {sorted(eligible)}"
     )
+    # Estimate conservatively from measured low-detail frame input. Allow room
+    # for up to two verification batches on any new claims.
+    remaining = TARGET_USD - prior_usd - usage.estimated_usd
+    estimated_inputs = 300 * len(mids) + len(prompt.encode()) // 2 + 1000
+    output_limit = 1536
+
+    def reserve(model: str) -> Decimal:
+        rate_in, rate_out = RATES[model]
+        return (estimated_inputs * rate_in + output_limit * rate_out) / 1_000_000
+
+    model = TERRA if reserve(TERRA) + Decimal("0.005") <= remaining else LUNA
+    if remaining < reserve(LUNA):
+        review.warnings.append("Skipped the full-cut check to stay within budget.")
+        return review
+    try:
+        raw = await api.openai(
+            model,
+            content(prompt, mids, []),
+            usage,
+            schema=FinalCut.model_json_schema(),
+            max_tokens=output_limit,
+        )
+        result = FinalCut.model_validate_json(raw)
+    except (ProviderError, ValidationError, KeyError):
+        review.warnings.append("Full-cut check unavailable. Kept the initial review.")
+        return review
+    targets = {i for i, _ in mids}
+    new = grounded_issues(episode, result.overlooked[:10], targets)
+    new.sort(key=lambda n: n.timestamp)
+    checked = await verify(api, episode.frames, new, usage, prior_usd=prior_usd)
+    if checked.unchecked_indices:
+        review.warnings.append(
+            f"Frame checks unavailable for {len(checked.unchecked_indices)} full-cut suggestions. These are marked unchecked."
+        )
+    selected = [i for i in result.priority[:6] if i in eligible]
+    if result.priority and not selected:
+        review.warnings.append("Invalid full-cut ranking. Kept the initial priorities.")
+        selected = review.priority_indices
+    priority = set(selected)
+    offset = len(review.issues)
+    priority.update(offset + i for i in checked.priority_indices)
+    final = NarrativeReview(
+        duration_seconds=review.duration_seconds,
+        issues=review.issues + checked.issues,
+        evidence_seconds=review.evidence_seconds + checked.evidence_seconds,
+        priority_indices=list(priority),
+        disputed_indices=review.disputed_indices,
+        transcript_segments=review.transcript_segments,
+        warnings=review.warnings,
+    ).chronological()
+
+    final.priority_indices = distinct_priorities(final)
+    return final
+
+
+def distinct_priorities(review: NarrativeReview) -> list[int]:
+    """Give one Priority slot to same-category notes covering the same sequence.
+
+    A strict subset of comparison frames adds no new visual evidence. Keep
+    the broader comparison and leave the narrower suggestion in All.
+    """
+    kept = []
+    for i in sorted(
+        review.priority_indices, key=lambda i: -len(review.evidence_seconds[i])
+    ):
+        refs = set(review.evidence_seconds[i])
+        if len(refs) >= 2 and any(
+            review.issues[i].category == review.issues[j].category
+            and refs.issubset(review.evidence_seconds[j])
+            for j in kept
+        ):
+            continue
+        kept.append(i)
+    return sorted(kept)

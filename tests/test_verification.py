@@ -119,3 +119,23 @@ def test_disputed_important_finding_goes_only_to_all():
     assert result.disputed_indices == [0]
     assert result.evidence_seconds == [[], [1, 2]]
     assert result.priority_indices == [1] and not result.unchecked_indices
+
+
+def test_verification_uses_only_nearby_transcript_and_requires_comparable_views():
+    from ai_episode_reviewer.schemas import Transcript
+
+    frames, notes = sample(3)
+    notes[0].category = "continuity"
+    notes[1].category = "character_consistency"
+    api = AsyncMock(spec=Providers)
+    api.openai.return_value = answer(
+        vote(1, "priority", [0, 0]), vote(2, "priority", [0, 1]), vote(3, "keep", [2])
+    )
+    lines = [
+        Transcript(start=0, end=2, text="Where is the bag?"),
+        Transcript(start=40, end=44, text="unrelated"),
+    ]
+    result = asyncio.run(verify(api, frames, notes, Usage(), lines=lines))
+    assert result.priority_indices == [1] and len(result.issues) == 3
+    prompt = api.openai.await_args.args[1][0]["text"]
+    assert "Where is the bag?" in prompt and "unrelated" not in prompt

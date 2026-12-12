@@ -3,14 +3,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 logger = logging.getLogger("uvicorn.error")
+TARGET_USD = Decimal("0.10")
 
 # Standard, uncached USD per million tokens.
 LUNA = "gpt-6-luna"
 TERRA = "gpt-6.1-terra"
+ASTRA = "gpt-6.3-astra"
 TRANSCRIBE = "gpt-transcribe"
 RATES = {
     LUNA: (Decimal("0.10"), Decimal("0.50")),
     TERRA: (Decimal("1.00"), Decimal("5.00")),
+    ASTRA: (Decimal("8.00"), Decimal("40.00")),
 }
 
 
@@ -33,14 +36,17 @@ class Usage:
     def estimated_usd(self) -> Decimal:
         return sum((line.usd for line in self.charges), Decimal(0))
 
-    def tokens(self, model: str, inputs: int, outputs: int) -> None:
-        if min(inputs, outputs) < 0:
+    def tokens(
+        self, model: str, inputs: int, outputs: int, *, audio_tokens: int = 0
+    ) -> None:
+        if min(inputs, outputs, audio_tokens) < 0 or audio_tokens > inputs:
             raise ValueError("Invalid token count")
         rate_in, rate_out = RATES[model]
         if model in (LUNA, TERRA) and inputs > 272_000:
             rate_in *= 2
             rate_out *= Decimal("1.5")
-        usd = (rate_in * inputs + rate_out * outputs) / 1_000_000
+        # Audio context tokens cost twice the ordinary rate.
+        usd = (rate_in * (inputs + audio_tokens) + rate_out * outputs) / 1_000_000
         self._record(Charge(model, usd, inputs, outputs))
 
     def audio(self, seconds: float) -> None:

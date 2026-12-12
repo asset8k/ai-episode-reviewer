@@ -293,7 +293,9 @@ export default function Home() {
                             {categories[issue.category] || issue.category}
                             <em className={issue.severity}>{issue.severity}</em>
                           </span>
-                          {result.evidence_seconds?.[i]?.length === 0 && (
+                          {issue.category === "audio" ? (
+                            <span className="unchecked">Audio clip · Press play to listen</span>
+                          ) : result.evidence_seconds?.[i]?.length === 0 && (
                             <span className="unchecked">
                               {result.disputed_indices?.includes(i)
                                 ? "Needs review · AI checks disagree"
@@ -398,10 +400,12 @@ export default function Home() {
           action and follows the story across cuts.
         </p>
         <p>
-          Select a finding to pause at the sampled frame. When more frames
+          Select a finding to pause at the sampled frame or the start of an
+          audio clip. Press play to hear the line. When more frames
           support the note, select their timecodes to compare. Priority shows
-          the strongest visual findings. All includes other suggestions,
+          the strongest visual findings. All includes audio and other suggestions,
           flags disagreements between AI checks and marks unchecked notes.
+          The optional vocal delivery check covers selected clips.
           Dialogue timing is approximate.
         </p>
       </dialog>

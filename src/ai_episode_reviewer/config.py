@@ -9,6 +9,7 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = None
     transcription_enabled: bool = True
+    audio_review_enabled: bool = False
 
     @property
     def configured(self) -> bool:

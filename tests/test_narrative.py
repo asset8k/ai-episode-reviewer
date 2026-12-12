@@ -167,9 +167,9 @@ def test_terra_budget_and_disjoint_ownership():
     )
     checks = plan(video)
     story = [check for check in checks if check.name == "Story"]
-    assert len(story) == 3
-    assert all(c.model == TERRA and len(c.frames) <= 36 for c in story)
-    for name in ("Story", "Rhythm", "Continuity", "Visual defects"):
+    assert len(story) == 4
+    assert all(c.model == TERRA and len(c.frames) <= 28 for c in story)
+    for name in ("Story", "Clarity", "Rhythm", "Continuity", "Visual defects"):
         assigned = [i for c in checks if c.name == name for i in c.targets]
         assert sorted(assigned) == [
             i for i in range(120) if name != "Story" or i % 5 != 0
@@ -227,3 +227,134 @@ def test_consolidation_only_selects_original_notes():
         )
     api.openai.side_effect = ProviderError()
     assert asyncio.run(consolidate(api, notes, Usage())) == (notes, [0, 1, 2], False)
+
+
+def test_story_windows_follow_real_cut_and_clarity_has_no_summary():
+    from ai_episode_reviewer.narrative import inspect
+
+    video = Episode(
+        60,
+        [Frame(i * 2 + 1, "image", "shot") for i in range(30)],
+        [],
+        [],
+        list(range(0, 60, 2)),
+    )
+    checks = plan(video)
+    assert [c.span.end for c in checks if c.name == "Story"] == [48, 60]
+    clarity = next(c for c in checks if c.name == "Clarity")
+    api = fake()
+    api.openai.return_value = response(0, 1)
+    line = Transcript(start=0, end=2, text="Show me the painting.")
+    result = asyncio.run(inspect(api, video, Usage(), clarity, "spoiler", [line]))
+    # No audio findings can originate in a visual pass.
+    assert [i.category for i in result] == ["story"]
+    parts = api.openai.await_args.args[1]
+    assert "spoiler" not in parts[0]["text"]
+    assert any("painting" in p.get("text", "") for p in parts)
+
+
+def initial_review():
+    from ai_episode_reviewer.narrative import NarrativeReview
+
+    return NarrativeReview(
+        duration_seconds=12,
+        transcript_segments=1,
+        warnings=[],
+        issues=[
+            Issue(timestamp=t, category=c, severity="minor", description=f"Finding {i}")
+            for i, (t, c) in enumerate(
+                [
+                    (0, "audio"),
+                    (1, "story"),
+                    (2, "story"),
+                    (6, "continuity"),
+                    (8, "story"),
+                ]
+            )
+        ],
+        priority_indices=[1],
+        evidence_seconds=[[], [1], [], [6], [8]],
+        disputed_indices=[2],
+    )
+
+
+def test_editor_priorities_require_valid_ids_and_visual_evidence():
+    from ai_episode_reviewer.narrative import final_cut
+    from ai_episode_reviewer.verification import Decision, Decisions
+
+    api = fake()
+    video = Episode(
+        12,
+        [Frame(i, "image", "shot" if i != 3 else "cut boundary") for i in range(10)],
+        [],
+        [],
+        [],
+    )
+    api.openai.side_effect = [
+        (
+            '{"priority":[4,0,2,3,88,-1],"overlooked":['
+            '{"frame_id":3,"category":"story","description":"Boundary only","critical":false},'
+            '{"frame_id":8,"category":"audio","description":"No audio","critical":false},'
+            '{"frame_id":4,"category":"story","description":"New edit","critical":false}]}'
+        ),
+        Decisions(
+            decisions=[
+                Decision(
+                    note_id=1,
+                    evidence=[4, 5],
+                    observation="A door.",
+                    verdict="priority",
+                )
+            ]
+        ).model_dump_json(),
+    ]
+    review = asyncio.run(final_cut(api, video, initial_review(), Usage()))
+    assert [n.timestamp for n in review.issues] == [0, 1, 2, 4, 6, 8]
+    assert review.priority_indices == [3, 5] and review.disputed_indices == [2]
+    assert review.evidence_seconds == [[], [1], [], [4, 5], [6], [8]]
+    model, parts, _ = api.openai.await_args_list[0].args
+    assert model == TERRA
+    assert "Finding 0" not in parts[0]["text"]
+    assert len([p for p in parts if p["type"] == "input_image"]) == 9
+
+
+def test_editor_falls_back_on_outage_and_respects_remaining_budget():
+    from ai_episode_reviewer.narrative import final_cut
+
+    api = fake()
+    video = Episode(12, [Frame(t, "image") for t in range(10)], [], [], [])
+    api.openai.side_effect = ProviderError()
+    usage = Usage()
+    usage.tokens(TERRA, 93000, 0)
+    result = asyncio.run(final_cut(api, video, initial_review(), usage))
+    assert result.priority_indices == [1] and result.warnings
+    assert api.openai.await_args.args[0] == LUNA
+    usage.tokens(TERRA, 7000, 0)
+    result = asyncio.run(final_cut(api, video, initial_review(), usage))
+    assert "budget" in result.warnings[0]
+    api.openai.assert_awaited_once()
+
+
+def test_audio_remapping_stable_for_equal_timestamps():
+    review = initial_review()
+    review.issues[0].timestamp = 2
+    sorted_review = review.chronological()
+    assert [i.description for i in sorted_review.issues][:3] == [
+        "Finding 1",
+        "Finding 0",
+        "Finding 2",
+    ]
+    assert sorted_review.priority_indices == [0]
+    assert sorted_review.disputed_indices == [2]
+    assert sorted_review.evidence_seconds[:3] == [[1], [], []]
+
+
+def test_priority_reuses_one_slot_for_the_same_sequence():
+    from ai_episode_reviewer.narrative import distinct_priorities
+
+    review = initial_review()
+    review.evidence_seconds = [[], [1, 2], [1, 2, 3], [1, 2], [7, 8]]
+    review.disputed_indices = []
+    review.priority_indices = [1, 2, 3, 4]
+    assert distinct_priorities(review) == [2, 3, 4]
+    assert len(review.issues) == 5

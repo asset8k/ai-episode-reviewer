@@ -4,7 +4,7 @@ import httpx
 
 from .config import Settings
 from .schemas import Clip, Transcript
-from .usage import LUNA, TERRA, TRANSCRIBE, Usage
+from .usage import ASTRA, LUNA, TERRA, TRANSCRIBE, Usage
 
 
 class ProviderError(RuntimeError):
@@ -41,8 +41,9 @@ class Providers:
         *,
         schema: dict | None = None,
         max_tokens: int = 4096,
+        estimated_audio_tokens: int = 0,
     ) -> str:
-        if model not in (LUNA, TERRA):
+        if model not in (LUNA, TERRA, ASTRA):
             raise ValueError("Unsupported review model")
         payload = {
             "model": model,
@@ -62,7 +63,15 @@ class Providers:
             }
         result = await self._post("https://api.openai.com/v1/responses", json=payload)
         counts = result["usage"]
-        usage.tokens(model, counts["input_tokens"], counts["output_tokens"])
+        inputs = counts["input_tokens"]
+        detail = counts.get("input_tokens_details") or {}
+        usage.tokens(
+            model,
+            inputs,
+            counts["output_tokens"],
+            audio_tokens=detail.get("audio_tokens")
+            or min(inputs, estimated_audio_tokens),
+        )
         text = "".join(
             part["text"]
             for item in result["output"]

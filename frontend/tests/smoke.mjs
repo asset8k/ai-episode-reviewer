@@ -15,7 +15,7 @@ try {
     await route.fulfill({
       json: {
         priority_indices: [1],
-        evidence_seconds: [[], [0.8, 2.2], []],
+        evidence_seconds: [[], [0.8, 2.2], [], []],
         disputed_indices: [2],
         issues: [
           {
@@ -35,6 +35,12 @@ try {
             category: "story",
             severity: "minor",
             description: "Check the close-up.",
+          },
+          {
+            timestamp: 3,
+            category: "audio",
+            severity: "minor",
+            description: "Bring up the voice.",
           },
         ],
         model: "gpt-6-luna",
@@ -68,10 +74,15 @@ try {
   await page.waitForFunction(
     () => Math.abs(document.querySelector("video").currentTime - 0.8) < 0.05,
   );
-  await page.getByRole("button", { name: "All 3" }).click();
+  await page.getByRole("button", { name: "All 4" }).click();
   await page.getByText("Unchecked", { exact: true }).waitFor();
   await page.getByText(/AI checks disagree/).waitFor();
-  assert.equal(await page.locator(".finding").count(), 3);
+  assert.equal(await page.locator(".finding").count(), 4);
+  await page.getByText(/Press play to listen/).click();
+  await page.waitForFunction(
+    () => Math.abs(document.querySelector("video").currentTime - 3) < 0.05,
+  );
+  assert.equal(await page.getByText("Unchecked", { exact: true }).count(), 1);
   await page.getByText("Hold the reaction.").click();
   await page.getByRole("button", { name: "Priority 1" }).click();
   assert.equal(await page.locator(".finding").count(), 1);

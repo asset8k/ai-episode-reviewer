@@ -13,7 +13,7 @@ uv run ai-episode-reviewer
 
 Open [the health check](http://127.0.0.1:8000/health) to verify startup. It checks configuration locally without contacting OpenAI. Keep this process running while using the web interface.
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Audio transcription defaults to on. Set `TRANSCRIPTION_ENABLED=false` and restart the API to exclude audio from OpenAI requests.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Audio transcription defaults to on. Set `TRANSCRIPTION_ENABLED=false` and restart the API to exclude all audio from OpenAI requests. With transcription enabled, `AUDIO_REVIEW_ENABLED=true` also enables an optional listening pass.
 
 Run `uv run pytest -q` and `uv run ruff check src tests` for offline checks. Tests simulate provider responses.
 
@@ -27,7 +27,7 @@ npm ci
 npm run dev
 ```
 
-Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for reviewing sampled frames and transcribing audio when enabled. Click any finding to pause the video at its timestamp. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
+Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for reviewing sampled frames and processing audio when enabled. Click any finding to pause the video at its timestamp. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
 
 For a production build check run `npm run build`. With the API and UI running, `node tests/smoke.mjs /absolute/path/to/clip.mp4` runs a Chrome test with mocked review results. Use a playable H.264 video longer than three seconds. The test writes screenshots to the ignored `tmp/ui` directory.
 
@@ -67,26 +67,31 @@ Run `uv run python -m benchmarks.vision` with the private split manifest to meas
 
 ## Dialogue and story review
 
-FastAPI removes the temporary upload and extracted files before making provider calls. When enabled, the backend sends 16 kHz mono WAV clips to GPT Transcribe, favoring quiet moments and shot changes about 3.5 seconds apart and skipping effectively silent clips. Each line appears beside the image nearest the center of its interval. Timestamps are approximate. The reviewer cannot reliably assess vocal delivery, pronunciation or lip sync.
+FastAPI removes the temporary upload and extracted files before making provider calls. When enabled, the backend sends 16 kHz mono WAV clips to GPT Transcribe, favoring quiet moments and shot changes about 3.5 seconds apart and skipping effectively silent clips. Each line appears beside the image nearest the center of its interval. Timestamps are approximate. Transcripts alone cannot establish vocal delivery, pronunciation or lip sync.
 
-GPT-6 Luna builds a compact episode reference. Four passes review the same timeline independently.
+GPT-6 Luna builds a compact episode reference. The following passes review the timeline independently.
 
-- GPT-6.1 Terra checks whether the action supports the dialogue and story. Each request covers up to 32 shot midpoints, with adjacent shots for context. Episodes longer than 180 seconds or with more than 96 selected midpoints use Luna for this pass to limit cost.
-- Luna checks rhythm, composition and visible performance in roughly 12-second sequences.
+- GPT-6.1 Terra checks motivation, visible reactions, blocking and payoff. Each request covers up to 24 shot midpoints, with adjacent shots for context. Episodes longer than 180 seconds or with more than 96 selected midpoints use Luna for this pass to limit cost.
+- For five or more selected shots, Luna checks viewpoint, geography and dialogue against nearby action without seeing the episode summary.
+- Luna checks rhythm and composition in roughly 12-second sequences.
 - Luna compares characters, props and geography over longer overlapping sequences.
 - Luna inspects images for rendering defects in a separate pass.
 
-Only frame IDs belonging to the target interval can become findings. The API reports incomplete coverage and returns an error if every review pass fails. The transcript and internal summary stay out of the response.
+Visual findings must cite a sampled frame in the target interval. The API reports incomplete coverage and returns an error if every review pass fails. The transcript and internal summary stay out of the response.
+
+The optional listening pass uses local word density and audio levels in 40 ms windows to select up to eight transcribed excerpts totaling at most 30 seconds. These cues describe the whole mix. They only select clips. One GPT-6.3 Astra call checks audible delivery when at least two transcripts and enough estimated budget remain. Audio findings appear in **All** and link to the start of the clip. This pass is off by default. It does not check lip sync.
 
 ## Frame verification
 
-Luna consolidates duplicate suggestions and creates a preliminary shortlist. A separate Luna request checks each group of up to eight notes against up to 32 sampled images, including the target frame and neighboring shots. This check receives no audio, reference annotations or original ranking. It assesses visual support for an edit. It cannot establish vocal delivery or verify what happened between samples.
+Luna consolidates duplicate suggestions and creates a preliminary shortlist. A separate Luna request checks each group of up to eight notes against up to 32 sampled images, including the target frame and neighboring shots. It sees nearby transcript intervals to check dialogue-dependent claims. It receives no raw audio, reference annotations or original ranking. Changes in character appearance or continuity need at least two cited views to reach Priority. It cannot establish vocal delivery or verify what happened between samples.
 
-- **Priority** shows the strongest edits selected by the visual check. Select a finding to pause playback, then choose a time under **Compare frames** to inspect the cited views.
+For episodes up to three minutes with 5–96 selected shot midpoints, a final editor sees the entire sequence at one image per shot. It selects up to six existing edits with frame evidence and can propose up to ten overlooked problems. Those additions receive their own frame checks and may also reach Priority. The editor uses Terra if the cost estimate allows it, otherwise Luna. If neither fits the remaining budget, the initial review stands.
+
+- **Priority** shows the strongest supported edits. Same-category suggestions that rely on a subset of the same comparison frames share one Priority slot. Select a finding to pause playback, then choose a time under **Compare frames** to inspect the cited views.
 - **All** includes lower-priority suggestions. **Needs review** means the preliminary shortlist and the frame check disagreed. Other rejected suggestions are removed.
 - **Unchecked** means the check failed, cited invalid evidence, or exceeded the verification allowance. These notes remain outside Priority. When there are no priority suggestions the app shows the complete remaining list.
 
-The backend requires each decision to cite its target and limits the UI to timestamps from the supplied frames. This validates references but cannot establish that the model interpreted the image correctly. Verification allows up to 12 groups, reserving an estimated $0.0025 each from the remaining $0.10 target. Earlier review passes can still exceed the target.
+The backend requires each decision to cite its target and limits the UI to timestamps from the supplied frames. This validates references but cannot establish that the model interpreted the image correctly. Each verification round allows up to 12 groups, reserving an estimated $0.0025 each from the remaining $0.10 target. Actual usage can exceed the estimate, particularly on longer cuts.
 
 ### Reproducing a review
 
