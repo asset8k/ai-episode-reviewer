@@ -1,7 +1,7 @@
 "use client";
 
 import { useGlass } from "./glass";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ArrowUpFromLine,
   CircleHelp,
@@ -27,6 +27,8 @@ type Issue = {
 type Result = {
   issues: Issue[];
   priority_indices: number[];
+  evidence_seconds: number[][];
+  disputed_indices: number[];
   cost_usd: number;
   elapsed_seconds: number;
   model: string;
@@ -42,14 +44,15 @@ const categories: Record<string, string> = {
   audio: "Audio",
 };
 
-function timecode(seconds: number) {
-  const t = Math.floor(seconds * 10);
+function timecode(seconds: number, digits = 1) {
+  const scale = 10 ** digits;
+  const t = Math.floor(seconds * scale);
   return (
-    String(Math.floor(t / 600)).padStart(2, "0") +
+    String(Math.floor(t / (60 * scale))).padStart(2, "0") +
     ":" +
-    String(Math.floor(t / 10) % 60).padStart(2, "0") +
+    String(Math.floor(t / scale) % 60).padStart(2, "0") +
     "." +
-    (t % 10)
+    String(t % scale).padStart(digits, "0")
   );
 }
 
@@ -66,6 +69,7 @@ export default function Home() {
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const [active, setActive] = useState(-1);
+  const [selectedTime, setSelectedTime] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const priority = result?.priority_indices ?? [];
   const hasMore =
@@ -136,12 +140,13 @@ export default function Home() {
     }
   }
 
-  function seek(issue: Issue, i: number) {
+  function seek(timestamp: number, i: number) {
     const video = player.current;
     if (!video) return;
     video.pause();
-    video.currentTime = issue.timestamp;
+    video.currentTime = timestamp;
     setActive(i);
+    setSelectedTime(timestamp);
     if (window.innerWidth < 760) video.scrollIntoView({ block: "center" });
   }
 
@@ -277,19 +282,46 @@ export default function Home() {
                 {result?.issues.length ? (
                   result.issues.map((issue, i) =>
                     hasMore && !showAll && !priority.includes(i) ? null : (
-                      <button
-                        className="finding"
-                        aria-pressed={active === i}
-                        key={i}
-                        onClick={() => seek(issue, i)}
-                      >
-                        <span className="row">
-                          <time>{timecode(issue.timestamp)}</time>
-                          {categories[issue.category] || issue.category}
-                          <em className={issue.severity}>{issue.severity}</em>
-                        </span>
-                        {issue.description}
-                      </button>
+                      <Fragment key={i}>
+                        <button
+                          className="finding"
+                          aria-pressed={active === i}
+                          onClick={() => seek(issue.timestamp, i)}
+                        >
+                          <span className="row">
+                            <time>{timecode(issue.timestamp)}</time>
+                            {categories[issue.category] || issue.category}
+                            <em className={issue.severity}>{issue.severity}</em>
+                          </span>
+                          {result.evidence_seconds?.[i]?.length === 0 && (
+                            <span className="unchecked">
+                              {result.disputed_indices?.includes(i)
+                                ? "Needs review · AI checks disagree"
+                                : "Unchecked"}
+                            </span>
+                          )}
+                          {issue.description}
+                        </button>
+                        {active === i &&
+                          result.evidence_seconds?.[i]?.length > 1 && (
+                            <div
+                              className="evidence"
+                              role="group"
+                              aria-label="Compare frames"
+                            >
+                              <span>Compare frames</span>
+                              {result.evidence_seconds[i].map((t) => (
+                                <button
+                                  key={t}
+                                  aria-pressed={selectedTime === t}
+                                  onClick={() => seek(t, i)}
+                                >
+                                  {timecode(t, 3)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                      </Fragment>
                     ),
                   )
                 ) : (
@@ -366,9 +398,11 @@ export default function Home() {
           action and follows the story across cuts.
         </p>
         <p>
-          Select a finding to pause at the sampled frame. Choose All to include
-          lower-priority suggestions. Dialogue timing is approximate. Changing
-          the video or refreshing clears your findings.
+          Select a finding to pause at the sampled frame. When more frames
+          support the note, select their timecodes to compare. Priority shows
+          the strongest visual findings. All includes other suggestions,
+          flags disagreements between AI checks and marks unchecked notes.
+          Dialogue timing is approximate.
         </p>
       </dialog>
     </>

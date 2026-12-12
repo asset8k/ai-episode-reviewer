@@ -16,6 +16,7 @@ from .media.vision import observe
 from .providers import ProviderError, Providers
 from .schemas import Category, Clip, Issue, Review, Schema, Transcript
 from .usage import LUNA, TERRA, Usage
+from .verification import verify
 from .visual_review import select_frames
 
 
@@ -59,6 +60,8 @@ class Findings(Schema):
 
 class NarrativeReview(Review):
     priority_indices: list[int]
+    evidence_seconds: list[list[float]]
+    disputed_indices: list[int]
     transcript_segments: int
     warnings: list[str]
 
@@ -272,13 +275,27 @@ async def analyze_episode(
     for name, gaps in missed.items():
         warnings.append(f"{name} unavailable for " + ", ".join(gaps))
     issues.sort(key=lambda issue: issue.timestamp)
-    issues, priority, consolidated = await consolidate(api, issues, usage)
+    issues, shortlist, consolidated = await consolidate(api, issues, usage)
     if not consolidated:
         warnings.append("Feedback consolidation unavailable. Some findings may repeat.")
+    checked = await verify(
+        api, episode.frames, issues, usage, shortlist=shortlist if consolidated else []
+    )
+    if checked.skipped_for_budget:
+        warnings.append(
+            f"Verification limit reached. {checked.skipped_for_budget} suggestions were left unchecked."
+        )
+    failed_checks = len(checked.unchecked_indices) - checked.skipped_for_budget
+    if failed_checks:
+        warnings.append(
+            f"Frame checks unavailable for {failed_checks} suggestions. These are marked unchecked."
+        )
     return NarrativeReview(
         duration_seconds=episode.duration,
-        issues=issues,
-        priority_indices=priority,
+        issues=checked.issues,
+        priority_indices=checked.priority_indices,
+        evidence_seconds=checked.evidence_seconds,
+        disputed_indices=checked.disputed_indices,
         transcript_segments=len(lines),
         warnings=warnings,
     )

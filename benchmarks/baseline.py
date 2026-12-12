@@ -67,6 +67,8 @@ async def run(output: Path, live: bool, narrative: bool = False):
                 video=video,
                 review=review,
                 priority_indices=analysis.priority_indices if narrative else None,
+                evidence_seconds=analysis.evidence_seconds if narrative else None,
+                disputed_indices=analysis.disputed_indices if narrative else None,
                 elapsed_seconds=perf_counter() - start,
                 cost_usd=float(usage.estimated_usd),
             )
@@ -94,5 +96,5 @@ if __name__ == "__main__":
         "--narrative", action="store_true", help="Run the full episode reviewer"
     )
     args = parser.parse_args()
-    name = "specialists.json" if args.narrative else "luna-baseline.json"
+    name = "episode-review.json" if args.narrative else "luna-baseline.json"
     asyncio.run(run(Path("benchmarks/private") / name, args.live, args.narrative))

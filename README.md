@@ -76,9 +76,25 @@ GPT-6 Luna builds a compact episode reference. Four passes review the same timel
 - Luna compares characters, props and geography over longer overlapping sequences.
 - Luna inspects images for rendering defects in a separate pass.
 
-Only frame IDs belonging to the target interval can become findings. Luna groups duplicate notes and ranks the survivors using their text. **Priority** shows the shortlist and **All** includes the other suggestions. Ranking does not verify the underlying footage. If ranking fails, the full list remains available. The API reports partial coverage and returns an error if all review passes fail. The transcript and internal summary stay out of the response.
+Only frame IDs belonging to the target interval can become findings. The API reports incomplete coverage and returns an error if every review pass fails. The transcript and internal summary stay out of the response.
 
-Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges. Results and zero-based priority indices are saved in `benchmarks/private/specialists.json`. Completed cuts are skipped on restart. Move previous results to another private filename before testing a new configuration. Score with `uv run python -m benchmarks score benchmarks/private/specialists.json`. That command evaluates the complete list, including lower-priority suggestions.
+## Frame verification
+
+Luna consolidates duplicate suggestions and creates a preliminary shortlist. A separate Luna request checks each group of up to eight notes against up to 32 sampled images, including the target frame and neighboring shots. This check receives no audio, reference annotations or original ranking. It assesses visual support for an edit. It cannot establish vocal delivery or verify what happened between samples.
+
+- **Priority** shows the strongest edits selected by the visual check. Select a finding to pause playback, then choose a time under **Compare frames** to inspect the cited views.
+- **All** includes lower-priority suggestions. **Needs review** means the preliminary shortlist and the frame check disagreed. Other rejected suggestions are removed.
+- **Unchecked** means the check failed, cited invalid evidence, or exceeded the verification allowance. These notes remain outside Priority. When there are no priority suggestions the app shows the complete remaining list.
+
+The backend requires each decision to cite its target and limits the UI to timestamps from the supplied frames. This validates references but cannot establish that the model interpreted the image correctly. Verification allows up to 12 groups, reserving an estimated $0.0025 each from the remaining $0.10 target. Earlier review passes can still exceed the target.
+
+### Reproducing a review
+
+Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results in `benchmarks/private/episode-review.json`. The run includes chronological findings, zero-based priority and disputed indices, and frame timestamps in the same order as the findings. Completed cuts are skipped on restart. Move previous results to another private filename before changing configurations.
+
+With a frozen pre-verification run at `benchmarks/private/specialists.json`, run `uv run python -m benchmarks.verify` to check the development split and sampled timestamps offline. Adding `--live` replays only the verification requests and writes `benchmarks/private/verified.json`. Costs and times combine the saved run with its verification pass, excluding repeated preprocessing.
+
+Score a run with `uv run python -m benchmarks score benchmarks/private/episode-review.json`. Add `--priority-only` to evaluate the shortlist separately. This preserves full episode costs and time while filtering the findings and any manual judgments together.
 
 ## Offline video preprocessing
 

@@ -132,3 +132,21 @@ def test_private_dataset_integrity(tmp_path):
     manifest.write_text(json.dumps(labels))
     with pytest.raises(ValueError, match="Stale"):
         load(tmp_path, manifest)
+
+
+def test_priority_subset_preserves_adjudication_and_cost():
+    cut, run = sample([(2, "detail")], [(1, "noise"), (2, "detail")], ["incorrect", 1])
+    run.priority_indices = [1]
+    run.evidence_seconds = [[], [1, 2]]
+    subset = run.priority_only()
+    assert subset.decisions == [1]
+    assert subset.priority_indices == [0] and subset.evidence_seconds == [[1, 2]]
+    assert len(run.review.issues) == 2
+    stats = summarize([evaluate(cut, subset)])
+    assert (
+        stats["actionable_precision"] == 1 and stats["total_cost_usd"] == run.cost_usd
+    )
+    for bad in [None, [-1], [2], [0, 0], [1, 0]]:
+        run.priority_indices = bad
+        with pytest.raises(ValueError):
+            run.priority_only()

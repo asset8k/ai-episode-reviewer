@@ -23,8 +23,41 @@ class Run(Schema):
     cost_usd: float = Field(ge=0)
     # Zero-based indices into review.issues, in chronological order.
     priority_indices: list[int] | None = None
+    evidence_seconds: list[list[float]] | None = None
+    disputed_indices: list[int] | None = None
     # One decision per prediction in order. Reference IDs start at 1.
     decisions: list[Decision] | None = None
+
+    def priority_only(self) -> "Run":
+        """Apply the UI selection to issues, labels and frame references alike."""
+        indices = self.priority_indices
+        size = len(self.review.issues)
+        if (
+            indices is None
+            or sorted(set(indices)) != indices
+            or any(i < 0 or i >= size for i in indices)
+        ):
+            raise ValueError("Expected ordered priority indices within the review")
+
+        def subset(items):
+            if items is None:
+                return None
+            if len(items) != size:
+                raise ValueError("Expected one entry per issue before filtering")
+            return [items[i] for i in indices]
+
+        return self.model_copy(
+            update={
+                "review": Review(
+                    duration_seconds=self.review.duration_seconds,
+                    issues=subset(self.review.issues),
+                ),
+                "priority_indices": list(range(len(indices))),
+                "disputed_indices": [],
+                "evidence_seconds": subset(self.evidence_seconds),
+                "decisions": subset(self.decisions),
+            }
+        )
 
 
 _GROUPS = [

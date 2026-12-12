@@ -422,6 +422,34 @@ dialog p {
   width: 100%;
   font-size: 15px;
 }
+.unchecked {
+  display: block;
+  color: #ffe1aa;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+.evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px 14px;
+  background: #069aa11a;
+  border-bottom: 1px solid var(--edge);
+  font-size: 13px;
+}
+.evidence button {
+  color: var(--mint);
+  padding: 6px 10px;
+  border-radius: 18px;
+  background: #a3fff615;
+  border: 1px solid var(--edge);
+  font-variant-numeric: tabular-nums;
+}
+.evidence button[aria-pressed="true"],
+.evidence button:hover {
+  background: #a3fff631;
+}
 .finding:hover {
   background: #ffffff0a;
 }

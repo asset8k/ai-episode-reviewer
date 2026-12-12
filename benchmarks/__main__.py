@@ -64,6 +64,11 @@ def main():
     score.add_argument("predictions", type=Path)
     score.add_argument("--split", choices=["dev", "holdout"], default="dev")
     score.add_argument("--all-cuts", action="store_true")
+    score.add_argument(
+        "--priority-only",
+        action="store_true",
+        help="Score only the selected priority findings",
+    )
     args = parser.parse_args()
     try:
         if args.manifest != MANIFEST and not args.manifest.is_file():
@@ -73,7 +78,10 @@ def main():
             print(json.dumps(inventory(cuts), indent=2))
             return
         runs = TypeAdapter(list[Run]).validate_json(args.predictions.read_bytes())
+        if args.priority_only:
+            runs = [r.priority_only() for r in runs]
         result = benchmark(cuts, runs, args.split, args.all_cuts)
+        result["priority_only"] = args.priority_only
         RESULTS.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         path = RESULTS / f"{args.split}-{stamp}.json"

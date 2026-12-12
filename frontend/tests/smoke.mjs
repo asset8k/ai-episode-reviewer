@@ -15,6 +15,8 @@ try {
     await route.fulfill({
       json: {
         priority_indices: [1],
+        evidence_seconds: [[], [0.8, 2.2], []],
+        disputed_indices: [2],
         issues: [
           {
             timestamp: 1.2,
@@ -27,6 +29,12 @@ try {
             category: "continuity",
             severity: "critical",
             description: "The cup disappears between cuts.",
+          },
+          {
+            timestamp: 2.9,
+            category: "story",
+            severity: "minor",
+            description: "Check the close-up.",
           },
         ],
         model: "gpt-6-luna",
@@ -55,8 +63,15 @@ try {
       Math.abs(document.querySelector("video").currentTime - 2.2) < 0.05,
   );
   assert.equal(await page.locator(".finding").count(), 1);
-  await page.getByRole("button", { name: "All 2" }).click();
-  assert.equal(await page.locator(".finding").count(), 2);
+  const comparison = page.getByRole("group", { name: "Compare frames" });
+  await comparison.getByRole("button", { name: "00:00.800" }).click();
+  await page.waitForFunction(
+    () => Math.abs(document.querySelector("video").currentTime - 0.8) < 0.05,
+  );
+  await page.getByRole("button", { name: "All 3" }).click();
+  await page.getByText("Unchecked", { exact: true }).waitFor();
+  await page.getByText(/AI checks disagree/).waitFor();
+  assert.equal(await page.locator(".finding").count(), 3);
   await page.getByText("Hold the reaction.").click();
   await page.getByRole("button", { name: "Priority 1" }).click();
   assert.equal(await page.locator(".finding").count(), 1);

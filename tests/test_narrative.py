@@ -119,10 +119,13 @@ def test_window_ownership_and_disabled_dialogue():
         response(),
         response(),
         Resolution(duplicates=[], priority=[1, 2]).model_dump_json(),
+        ProviderError(),
     ]
     result = asyncio.run(analyze_episode(api, video, Usage()))
     assert result.warnings and result.transcript_segments == 0
     assert [i.timestamp for i in result.issues] == [10, 11, 20]
+    assert result.evidence_seconds == [[], [], []] and not result.priority_indices
+    assert any("unchecked" in warning for warning in result.warnings)
     api.transcribe.assert_not_awaited()
     for call in api.openai.await_args_list[1:4]:
         parts = call.args[1]
@@ -140,6 +143,7 @@ def test_partial_coverage_and_no_false_all_clear():
         response(2),
         response(),
         response(),
+        ProviderError(),
     ]
     result = asyncio.run(analyze_episode(api, episode(), Usage()))
     assert result.issues[0].timestamp == 11
