@@ -1,0 +1,38 @@
+from pathlib import Path
+
+from ..schemas import Clip, Schema
+
+
+class Keyframe(Schema):
+    timestamp: float
+    path: Path
+
+
+class Shot(Clip):
+    first: Keyframe
+    middle: Keyframe
+    last: Keyframe
+    # Normalized mean luma and mean absolute frame difference within the shot.
+    brightness: float
+    motion: float
+
+
+class AudioWindow(Clip):
+    rms_dbfs: float
+    peak_dbfs: float
+
+
+class Media(Schema):
+    source: Path
+    width: int
+    height: int
+    fps: float
+    frame_count: int
+    duration_seconds: float
+    video_codec: str
+    audio_codec: str | None
+    audio_sample_rate: int | None
+    audio_channels: int | None
+    wav: Path | None
+    audio_windows: list[AudioWindow]
+    shots: list[Shot]

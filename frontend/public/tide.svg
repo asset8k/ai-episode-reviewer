@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="none">
+<defs>
+<linearGradient id="wave" x1="0" y1="0" x2=".13" y2="1"><stop stop-color="#7df6e3"/><stop offset=".04" stop-color="#069aa1"/><stop offset=".47" stop-color="#063638"/><stop offset="1" stop-color="#071013"/></linearGradient>
+<linearGradient id="glow" x1="0" y1="0" x2=".9" y2=".4"><stop stop-color="#0a343b"/><stop offset=".28" stop-color="#069aa1"/><stop offset=".52" stop-color="#062f38"/><stop offset=".8" stop-color="#1dcdb9"/><stop offset="1" stop-color="#063638"/></linearGradient>
+<filter id="blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="46"/></filter>
+<filter id="soft"><feGaussianBlur stdDeviation="6"/></filter>
+<path id="s" d="M-90 525 Q181 342 464 620 T1071 640 C1310 391 1285 82 1690 148 V1090 H-90Z"/>
+<path id="t" d="M-80 309 C218 405 137 950 738 773 S1330 275 1720 532 V1110 H-80Z"/>
+</defs>
+<use href="#s" fill="none" stroke="url(#glow)" stroke-width="160" filter="url(#blur)" opacity=".58"/>
+<use href="#s" fill="url(#wave)" opacity=".48" filter="url(#soft)"/>
+<use href="#s" fill="none" stroke="url(#glow)" stroke-width="1.2" opacity=".47"/>
+<use href="#t" fill="none" stroke="url(#glow)" stroke-width="80" filter="url(#blur)" opacity=".72"/>
+<use href="#t" fill="url(#wave)" opacity=".27" filter="url(#soft)"/>
+<use href="#t" fill="none" stroke="url(#glow)" opacity=".45"/>
+</svg>

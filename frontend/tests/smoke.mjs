@@ -1,0 +1,60 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 820 },
+  });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  let requests = 0;
+  await page.route("**/review", async (route) => {
+    requests++;
+    await route.fulfill({
+      json: {
+        issues: [
+          {
+            timestamp: 2.2,
+            category: "continuity",
+            severity: "critical",
+            description: "The cup disappears between cuts.",
+          },
+        ],
+        model: "gpt-6-luna",
+        elapsed_seconds: 12.5,
+        cost_usd: 0.004,
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:3000");
+  await page.getByText("Choose video").waitFor();
+  assert.equal(await page.getByText(/API ready|Your video stays/).count(), 0);
+  await page.screenshot({ path: "../tmp/ui/home.png" });
+  await page.getByRole("button", { name: "How it works" }).click();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.locator("input").setInputFiles(process.argv[2]);
+  await page.getByRole("button", { name: "Start review" }).click();
+  await page.locator(".finding").click();
+  await page.waitForFunction(
+    () =>
+      !document.querySelector("video").seeking &&
+      Math.abs(document.querySelector("video").currentTime - 2.2) < 0.05,
+  );
+  assert.equal(requests, 1);
+  await page.screenshot({ path: "../tmp/ui/review.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.getByText("Change video").click();
+  await page.getByText("Choose video").waitFor();
+  await page.screenshot({ path: "../tmp/ui/mobile.png" });
+  assert.deepEqual(errors, []);
+  console.log("Preview, review, seek, reset and mobile width passed.");
+} finally {
+  await browser.close();
+}

@@ -1,0 +1,29 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Private evaluation materials
+/microdrama-review-examples/
+/Microdrama Review Examples/
+/AI_Episode_Reviewer_Test_Task.pdf
+/AI Episode Reviewer Test Task.pdf
+.DS_Store
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+/tmp/
+/benchmarks/results/
+/benchmarks/private/
+node_modules/
+.next/
+frontend/out/
+*.tsbuildinfo

@@ -1,0 +1,36 @@
+[project]
+name = "ai-episode-reviewer"
+version = "0.1.0"
+description = "Timecoded review of AI-generated microdramas"
+readme = "README.md"
+authors = [
+    { name = "Asset", email = "asset8k@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.34,<1",
+    "httpx>=0.28,<1",
+    "pydantic-settings>=2.7,<3",
+    "av>=19,<20",
+    "scenedetect-headless>=0.7.4,<0.8",
+    "opencv-python-headless>=4.10,<5",
+    "numpy>=2,<3",
+]
+
+[dependency-groups]
+dev = [
+    "networkx>=3.4,<4",
+    "pytest>=8,<10",
+    "ruff>=0.11,<1",
+]
+
+[project.scripts]
+ai-episode-reviewer = "ai_episode_reviewer:main"
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

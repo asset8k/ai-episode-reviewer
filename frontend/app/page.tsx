@@ -1,0 +1,345 @@
+"use client";
+
+import { useGlass } from "./glass";
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUpFromLine,
+  CircleHelp,
+  X,
+  ScanLine,
+  Film,
+  Upload,
+  LoaderCircle,
+  CircleCheck,
+  ListVideo,
+  RefreshCw,
+  Play,
+  Sparkles,
+  Clock3,
+} from "lucide-react";
+
+type Issue = {
+  timestamp: number;
+  severity: "critical" | "minor";
+  category: string;
+  description: string;
+};
+type Result = {
+  issues: Issue[];
+  cost_usd: number;
+  elapsed_seconds: number;
+  model: string;
+};
+const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const categories: Record<string, string> = {
+  character_consistency: "Character consistency",
+  continuity: "Continuity",
+  visual_defects: "Visual defects",
+  story: "Story",
+  audio: "Audio",
+};
+
+function timecode(seconds: number) {
+  const t = Math.floor(seconds * 10);
+  return (
+    String(Math.floor(t / 600)).padStart(2, "0") +
+    ":" +
+    String(Math.floor(t / 10) % 60).padStart(2, "0") +
+    "." +
+    (t % 10)
+  );
+}
+
+export default function Home() {
+  const picker = useRef<HTMLInputElement>(null);
+  const player = useRef<HTMLVideoElement>(null);
+  const help = useRef<HTMLDialogElement>(null);
+  const [clip, setClip] = useState<{ file: File; url: string } | null>(null);
+  useGlass(Boolean(clip));
+  const [ready, setReady] = useState(false);
+  const [drag, setDrag] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [result, setResult] = useState<Result | null>(null);
+  const [active, setActive] = useState(-1);
+
+  useEffect(
+    () => () => {
+      if (clip) URL.revokeObjectURL(clip.url);
+    },
+    [clip],
+  );
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
+
+  function select(file?: File) {
+    if (busy) return;
+    setError("");
+    setDrag(false);
+    if (
+      file &&
+      (!/\.(mp4|mov|webm)$/i.test(file.name) ||
+        !file.size ||
+        file.size > 256 * 1024 * 1024)
+    ) {
+      setError("Choose a nonempty MP4, MOV or WebM file up to 256 MiB.");
+      return;
+    }
+    setResult(null);
+    setReady(false);
+    setActive(-1);
+    setClip(file ? { file, url: URL.createObjectURL(file) } : null);
+  }
+
+  async function review() {
+    if (!clip || !ready || busy) return;
+    setSeconds(0);
+    setBusy(true);
+    setError("");
+    setActive(-1);
+    setResult(null);
+    try {
+      const res = await fetch(api + "/review", {
+        method: "POST",
+        body: clip.file,
+        headers: { "Content-Type": "application/octet-stream" },
+        signal: AbortSignal.timeout(210000),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(
+          typeof data.detail === "string"
+            ? data.detail
+            : "Review failed. Try again.",
+        );
+        return;
+      }
+      data.issues.sort((a: Issue, b: Issue) => a.timestamp - b.timestamp);
+      setResult(data);
+    } catch {
+      setError(
+        "Review interrupted. Check that the API is running and try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function seek(issue: Issue, i: number) {
+    const video = player.current;
+    if (!video) return;
+    video.pause();
+    video.currentTime = issue.timestamp;
+    setActive(i);
+    if (window.innerWidth < 760) video.scrollIntoView({ block: "center" });
+  }
+
+  return (
+    <>
+      <header>
+        <div className="brand">
+          <img src="/foxelli.png" alt="Foxelli" />
+          <span>Episode Reviewer</span>
+        </div>
+        <button
+          className="round glass"
+          aria-label="How it works"
+          onClick={() => help.current?.showModal()}
+        >
+          <CircleHelp size={20} />
+        </button>
+      </header>
+      <input
+        type="file"
+        accept=".mp4,.mov,.webm"
+        hidden
+        ref={picker}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) select(f);
+          e.target.value = "";
+        }}
+      />
+      {!clip ? (
+        <main className="welcome">
+          <h1>Review an episode</h1>
+          <p>
+            Check your cut for visual defects, continuity issues and pacing.
+          </p>
+          <section
+            className={"drop glass" + (drag ? " dragging" : "")}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDrag(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node))
+                setDrag(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              select(e.dataTransfer.files[0]);
+            }}
+          >
+            <div className="tiles" aria-hidden="true">
+              <div />
+              <div />
+              <div>
+                <Play size={38} fill="white" strokeWidth={1} />
+              </div>
+            </div>
+            <h2>{drag ? "Release to preview" : "Drop your video here"}</h2>
+            <div className="formats">
+              MP4, MOV or WebM · Up to 256 MiB · 10 min
+            </div>
+            <button className="primary" onClick={() => picker.current?.click()}>
+              <ArrowUpFromLine size={19} /> Choose video
+            </button>
+          </section>
+          {error && <p role="alert">{error}</p>}
+        </main>
+      ) : (
+        <main className="workspace">
+          <div className="row file">
+            <Film size={22} />
+            <h1>{clip.file.name}</h1>
+            <button
+              className="glass secondary"
+              disabled={busy}
+              onClick={() => select()}
+            >
+              <Upload size={16} />
+              Change video
+            </button>
+          </div>
+          <div className="columns">
+            <section className="glass view">
+              <video
+                key={clip.url}
+                ref={player}
+                src={clip.url}
+                controls
+                playsInline
+                preload="auto"
+                onLoadedMetadata={(e) => {
+                  if (
+                    !Number.isFinite(e.currentTarget.duration) ||
+                    e.currentTarget.duration > 600.001
+                  ) {
+                    setError("Choose a video no longer than 10 minutes.");
+                    return;
+                  }
+                  setReady(true);
+                }}
+                onError={() => {
+                  setError(
+                    "Your browser couldn’t play this video. Try an H.264 MP4.",
+                  );
+                  setReady(false);
+                }}
+              />
+            </section>
+            <section className="glass notes">
+              <div className="row heading">
+                <ListVideo size={23} />
+                <h2>Findings</h2>
+                {result && <strong>{result.issues.length}</strong>}
+              </div>
+              {error && <p role="alert">{error}</p>}
+              <div className="list" aria-live="polite">
+                {result?.issues.length ? (
+                  result.issues.map((issue, i) => (
+                    <button
+                      className="finding"
+                      aria-pressed={active === i}
+                      key={i}
+                      onClick={() => seek(issue, i)}
+                    >
+                      <span className="row">
+                        <time>{timecode(issue.timestamp)}</time>
+                        {categories[issue.category] || issue.category}
+                        <em className={issue.severity}>{issue.severity}</em>
+                      </span>
+                      {issue.description}
+                    </button>
+                  ))
+                ) : (
+                  <div className="empty">
+                    {busy ? (
+                      <LoaderCircle className="spin" />
+                    ) : result ? (
+                      <CircleCheck />
+                    ) : (
+                      <ScanLine />
+                    )}
+                    <h3>
+                      {busy
+                        ? "Analyzing frames · " + seconds + "s"
+                        : result
+                          ? "No issues flagged"
+                          : "Preview your cut"}
+                    </h3>
+                    <p>
+                      {busy
+                        ? "You can keep watching while the review runs."
+                        : result
+                          ? "The visual review found no issues in the sampled frames."
+                          : "Start a review to see timecoded notes here."}
+                    </p>
+                  </div>
+                )}
+              </div>
+              <div className="actions">
+                {result && (
+                  <div className="metrics">
+                    <Clock3 size={15} />
+                    {result.elapsed_seconds.toFixed(1)}s · $
+                    {result.cost_usd.toFixed(5)} estimated · {result.model}
+                  </div>
+                )}
+                <button
+                  className="primary"
+                  onClick={review}
+                  disabled={!ready || busy}
+                >
+                  {result ? <RefreshCw size={18} /> : <Sparkles size={18} />}
+                  {busy
+                    ? "Review in progress"
+                    : result
+                      ? "Review again"
+                      : "Start review"}
+                </button>
+                <small>
+                  Paid OpenAI request · Sampled frames only · No audio
+                </small>
+              </div>
+            </section>
+          </div>
+        </main>
+      )}
+      <dialog className="glass" ref={help}>
+        <button
+          className="round"
+          aria-label="Close"
+          onClick={() => help.current?.close()}
+        >
+          <X size={20} />
+        </button>
+        <h2>How it works</h2>
+        <p>
+          Choose a video to preview it locally. Start review uploads a temporary
+          copy to the backend and sends up to 180 sampled frames to OpenAI for a
+          paid visual review.
+        </p>
+        <p>
+          Select a finding to pause at that moment. Audio is excluded. Changing
+          the video or refreshing clears your findings.
+        </p>
+      </dialog>
+    </>
+  );
+}
