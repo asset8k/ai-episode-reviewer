@@ -3,7 +3,7 @@
 import asyncio
 import json
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,8 +13,10 @@ from . import editorial
 from .baseline import Frame
 from .consolidation import consolidate
 from .dialogue import AudioClip, audio_context, split_audio, transcribe
+from .direction import direct
 from .listening import listen
 from .media import preprocess
+from .media.detail import Details, details
 from .media.vision import observe
 from .providers import ProviderError, Providers
 from .schemas import Category, Clip, Issue, Review, Schema, Transcript
@@ -30,16 +32,26 @@ class Episode:
     dialogue: list[AudioClip]
     level_changes: list[float]
     cuts: list[float]
+    detail: Details = field(default_factory=Details)
+    uncertain: list[AudioClip] = field(default_factory=list)
 
 
 def prepare(path: Path, audio: bool) -> Episode:
     with preprocess(path) as media:
+        uncertain = []
+        observations = observe(media)
+        frames = select_frames(media, observations)
+        times = {f.timestamp for f in frames if f.context != "cut boundary"}
         return Episode(
             media.duration_seconds,
-            select_frames(media, observe(media)),
-            split_audio(media) if audio else [],
+            frames,
+            split_audio(media, analyze_speech=True, uncertain=uncertain)
+            if audio
+            else [],
             audio_context(media.audio_windows) if audio else [],
             [s.start for s in media.shots],
+            details(media, observations, times),
+            uncertain,
         )
 
 
@@ -187,9 +199,15 @@ def plan(episode: Episode) -> list[Pass]:
         for i in range(0, len(spans), width):
             block = spans[i : i + width]
             span = Clip(start=block[0].start, end=block[-1].end)
+            # One ID per shot keeps boundary samples from looking like extra cuts.
+            source = (
+                mids
+                if name in ("Clarity", "Rhythm") and episode.detail.strips
+                else indexed
+            )
             frames = [
                 pair
-                for pair in indexed
+                for pair in source
                 if span.start - padding <= pair[1].timestamp < span.end + padding
             ]
             check = Pass(name, rubric, span, frames)
@@ -226,10 +244,30 @@ async def inspect(
     if check.name == "Rhythm" and nearby:
         changes = [t for t in episode.level_changes if span.start <= t < span.end]
         prompt += f"\nFull-mix level changes at {changes}s are possible edit points."
+    views = check.frames
+    if check.name in ("Story", "Clarity", "Rhythm") and episode.detail.strips:
+        # Keep a full view for faces and titles. Use a temporal grid for staging.
+        views = []
+        for i, frame in check.frames:
+            strip = episode.detail.strips.get(frame.timestamp)
+            if strip and check.name == "Clarity":
+                times = ", ".join(f"{t:.2f}" for t in strip.times)
+                frame = Frame(
+                    frame.timestamp, strip.url, f"{frame.context}. Tiles at {times}s"
+                )
+            elif strip and strip.movement and check.name == "Story":
+                frame = Frame(
+                    frame.timestamp, frame.url, f"{frame.context}. {strip.movement}"
+                )
+            views.append((i, frame))
+        if check.name == "Clarity":
+            prompt += "\n" + editorial.MOTION
+        elif check.name == "Story":
+            prompt += "\nFacial ranges are approximate movement across samples in a shot. Use them to check the actor's response, never to infer an emotion alone."
     try:
         raw = await api.openai(
             check.model,
-            content(prompt, check.frames, nearby),
+            content(prompt, views, nearby),
             usage,
             schema=Findings.model_json_schema(),
             max_tokens=2048 if check.model == TERRA else 3072,
@@ -272,8 +310,6 @@ async def analyze_episode(
         warnings.append(
             f"Transcription unavailable for {failed} audio segments. Dialogue coverage is incomplete."
         )
-    elif not lines:
-        warnings.append("Visual review only. No transcript available.")
     indexed = list(enumerate(episode.frames))
     stride = max(1, (len(indexed) + 29) // 30)
     overview = indexed[::stride]
@@ -317,6 +353,14 @@ async def analyze_episode(
             issues.extend(result)
     for name, gaps in missed.items():
         warnings.append(f"{name} unavailable for " + ", ".join(gaps))
+    if episode.detail.comparisons:
+        extra = await compare_pairs(api, episode, usage)
+        if extra is None:
+            warnings.append(
+                "Detailed comparisons unavailable. Reviewed the original frames."
+            )
+        else:
+            issues.extend(extra)
     issues.sort(key=lambda issue: issue.timestamp)
     issues, shortlist, consolidated = await consolidate(api, issues, usage)
     if not consolidated:
@@ -328,6 +372,7 @@ async def analyze_episode(
         usage,
         shortlist=shortlist if consolidated else [],
         lines=lines,
+        detail=episode.detail,
     )
     if checked.skipped_for_budget:
         warnings.append(
@@ -352,7 +397,15 @@ async def analyze_episode(
         transcript_segments=len(lines),
         warnings=warnings,
     ).chronological()
-    return await final_cut(api, episode, review, usage)
+    review = await final_cut(api, episode, review, usage)
+    review = await second_read(api, episode, review, usage)
+    if not failed and not review.transcript_segments:
+        review.warnings.append("Visual review only. No transcript available.")
+    elif not lines and review.transcript_segments:
+        review.warnings.append(
+            "Dialogue was available only for the additional shot review."
+        )
+    return review
 
 
 class FinalCut(Schema):
@@ -466,3 +519,131 @@ def distinct_priorities(review: NarrativeReview) -> list[int]:
             continue
         kept.append(i)
     return sorted(kept)
+
+
+class Difference(Schema):
+    pair_id: StrictInt
+    category: Category
+    description: str
+
+
+class Differences(Schema):
+    issues: list[Difference]
+
+
+async def compare_pairs(
+    api: Providers, episode: Episode, usage: Usage
+) -> list[Issue] | None:
+    """Review high-resolution comparisons independently of the shot review."""
+    pairs = episode.detail.comparisons
+    if not pairs:
+        return []
+    parts = [{"type": "input_text", "text": editorial.PAIRS}]
+    for i, pair in enumerate(pairs):
+        parts.extend(
+            [
+                {
+                    "type": "input_text",
+                    "text": f"Pair {i}, {pair.kind}. Left {pair.before:.2f}s, right {pair.after:.2f}s.",
+                },
+                {"type": "input_image", "image_url": pair.url, "detail": "high"},
+            ]
+        )
+    # Leave room for verification, listening and the whole-cut ranking.
+    model = TERRA if usage.estimated_usd <= TARGET_USD - Decimal("0.058") else LUNA
+    try:
+        raw = await api.openai(
+            model, parts, usage, schema=Differences.model_json_schema(), max_tokens=1024
+        )
+        differences = Differences.model_validate_json(raw)
+    except (ProviderError, ValidationError, KeyError):
+        return None
+    return [
+        Issue(
+            timestamp=pairs[d.pair_id].after,
+            category=d.category,
+            description=d.description,
+            severity="minor",
+        )
+        for d in differences.issues
+        if 0 <= d.pair_id < len(pairs)
+        and d.category in {"character_consistency", "continuity", "visual_defects"}
+        and 0 < len(d.description) <= 500
+    ]
+
+
+async def second_read(
+    api: Providers,
+    episode: Episode,
+    review: NarrativeReview,
+    usage: Usage,
+    *,
+    prior_usd: Decimal = Decimal(0),
+) -> NarrativeReview:
+    """Check cross-shot editing and recover dialogue missed by the speech detector."""
+    if not episode.detail.strips or episode.duration > 180:
+        return review
+    shots = [f for f in episode.frames if f.context != "cut boundary"]
+    if not 5 <= len(shots) <= 96:
+        return review
+    remaining = TARGET_USD - usage.estimated_usd - prior_usd
+    if remaining < Decimal("0.006"):
+        return review
+    # A negative VAD score can still be speech under music. Only transcribe
+    # never-sent windows with audible signal, within the remaining estimate.
+    fallback = []
+    for clip in episode.uncertain:
+        charge = (
+            Decimal(str(clip.bounds.end - clip.bounds.start)) * Decimal("0.0045") / 60
+        )
+        if remaining - charge >= Decimal("0.0065"):
+            fallback.append(clip)
+            remaining -= charge
+    lines, failures = await transcribe(api, fallback, usage) if fallback else ([], 0)
+    if failures:
+        review.warnings.append(
+            "Some low-confidence audio windows could not be transcribed."
+        )
+    review.transcript_segments += len(lines)
+    candidates, complete = await direct(api, shots, lines, usage, prior_usd)
+    if not complete:
+        review.warnings.append(
+            "Additional shot review incomplete. The initial review is available."
+        )
+    if not candidates:
+        return review
+    checked = await verify(
+        api,
+        episode.frames,
+        candidates,
+        usage,
+        prior_usd=prior_usd,
+        lines=lines,
+        previous=review.issues,
+    )
+    if checked.unchecked_indices:
+        review.warnings.append(
+            f"Omitted {len(checked.unchecked_indices)} additional suggestions without frame checks."
+        )
+    # Only expand an existing review when the new evidence passed inspection.
+    # An unchecked second read can also repeat notes from the first.
+    keep = [i for i, frames in enumerate(checked.evidence_seconds) if frames]
+    if not keep:
+        return review
+    promoted = [
+        len(review.issues) + j
+        for j, i in enumerate(keep)
+        if i in checked.priority_indices
+    ]
+    final = NarrativeReview(
+        duration_seconds=review.duration_seconds,
+        issues=review.issues + [checked.issues[i] for i in keep],
+        evidence_seconds=review.evidence_seconds
+        + [checked.evidence_seconds[i] for i in keep],
+        priority_indices=review.priority_indices + promoted,
+        disputed_indices=review.disputed_indices,
+        transcript_segments=review.transcript_segments,
+        warnings=review.warnings,
+    ).chronological()
+    final.priority_indices = distinct_priorities(final)
+    return final

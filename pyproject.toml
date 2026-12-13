@@ -34,3 +34,13 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[project.optional-dependencies]
+analysis = [
+    "mediapipe>=0.10.31,<0.11",
+    "onnxruntime>=1.20,<2",
+]
+
+[tool.uv]
+# Both wheels install cv2. MediaPipe Tasks uses the headless build already installed.
+exclude-dependencies = ["opencv-contrib-python"]

@@ -75,12 +75,23 @@ class ShotBuilder:
                 path.write_bytes(data)
             return Keyframe(timestamp=timestamp, path=path)
 
+        # Keep a compact burst around local motion, plus the beginning and end
+        # of the shot. All samples refer to real frames on the source clock.
+        last = len(self.samples) - 1
+        peak = self.motion.peak_time
+        center = (
+            min(range(last + 1), key=lambda i: abs(self.samples[i][0] - peak))
+            if peak is not None and (self.motion.peak or 0) > 0.12
+            else mid
+        )
+        indices = {0, mid, last, max(0, center - 1), center, min(last, center + 1)}
         return Shot(
             start=start,
             end=end,
             first=save(0),
             middle=save(mid),
             last=save(len(self.samples) - 1),
+            sequence=[save(i) for i in sorted(indices)],
             still_seconds=self.motion.longest,
             peak_residual_speed=self.motion.peak,
             peak_motion_time=self.motion.peak_time,

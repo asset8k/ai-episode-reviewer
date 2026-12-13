@@ -77,7 +77,7 @@ def test_budget_favors_shortlist_and_preserves_order():
     api = AsyncMock(spec=Providers)
     api.openai.return_value = answer(vote(1, "priority", [8]))
     result = asyncio.run(
-        verify(api, frames, notes, Usage(), prior_usd=Decimal("0.097"), shortlist=[8])
+        verify(api, frames, notes, Usage(), prior_usd=Decimal("0.117"), shortlist=[8])
     )
     api.openai.assert_awaited_once()
     assert result.priority_indices == [8] and result.issues == notes
@@ -95,7 +95,7 @@ def test_partial_outage_and_zero_cost_paths():
     result = asyncio.run(verify(api, frames, notes, usage))
     assert result.issues == notes and result.unchecked_indices == list(range(8))
     assert result.skipped_for_budget == 0
-    usage.tokens("gpt-6.1-terra", 100000, 0)
+    usage.tokens("gpt-6.1-terra", 120000, 0)
     assert asyncio.run(verify(api, frames, notes, usage)).skipped_for_budget == 9
     assert api.openai.await_count == 2
 

@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 logger = logging.getLogger("uvicorn.error")
-TARGET_USD = Decimal("0.10")
+TARGET_USD = Decimal("0.12")
 
 # Standard, uncached USD per million tokens.
 LUNA = "gpt-6-luna"

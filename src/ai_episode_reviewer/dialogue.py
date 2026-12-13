@@ -5,8 +5,11 @@ import wave
 from dataclasses import dataclass
 from io import BytesIO
 
+import numpy as np
+
 from .media.audio import RATE
 from .media.models import AudioWindow, Media
+from .media.speech import STEP, Speech, measure, voice_activity
 from .providers import ProviderError, Providers
 from .schemas import Clip, Transcript
 from .usage import Usage
@@ -16,6 +19,7 @@ from .usage import Usage
 class AudioClip:
     bounds: Clip
     wav: bytes
+    speech: Speech | None = None
 
 
 def quiet_boundary(windows: list[AudioWindow], start: int, cuts: set[int]) -> int:
@@ -30,13 +34,22 @@ def quiet_boundary(windows: list[AudioWindow], start: int, cuts: set[int]) -> in
     return min(candidates, key=penalty)
 
 
-def split_audio(media: Media) -> list[AudioClip]:
+def split_audio(
+    media: Media,
+    *,
+    analyze_speech: bool = False,
+    uncertain: list[AudioClip] | None = None,
+) -> list[AudioClip]:
     """Split at quieter moments near shot changes. Skip effectively silent clips."""
     if media.wav is None:
         return []
     cuts = {round(shot.start * 4) for shot in media.shots}
     clips = []
     with wave.open(str(media.wav), "rb") as source:
+        scores = None
+        if analyze_speech:
+            pcm = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
+            scores = voice_activity(pcm)
         windows = media.audio_windows
         start = 0
         while start < len(windows):
@@ -48,6 +61,26 @@ def split_audio(media: Media) -> list[AudioClip]:
             if max(w.peak_dbfs for w in part) < -60:
                 continue
             bounds = Clip(start=part[0].start, end=part[-1].end)
+            fallback = False
+            if scores is not None:
+                # Keep weak speech and some leading/trailing context. Never
+                # shift words across neighboring windows or time-stretch audio.
+                left = int(bounds.start * RATE / STEP)
+                right = int(bounds.end * RATE / STEP) + 1
+                voice = np.flatnonzero(scores[left:right] >= 0.18)
+                if not len(voice):
+                    if uncertain is None:
+                        continue
+                    fallback = True
+                else:
+                    bounds = Clip(
+                        start=max(
+                            bounds.start, (left + int(voice[0])) * STEP / RATE - 0.28
+                        ),
+                        end=min(
+                            bounds.end, (left + int(voice[-1]) + 1) * STEP / RATE + 0.28
+                        ),
+                    )
             source.setpos(round(bounds.start * RATE))
             buf = BytesIO()
             with wave.open(buf, "wb") as dest:
@@ -55,7 +88,13 @@ def split_audio(media: Media) -> list[AudioClip]:
                 dest.writeframes(
                     source.readframes(round(bounds.end * RATE) - source.tell())
                 )
-            clips.append(AudioClip(bounds, buf.getvalue()))
+            speech = (
+                measure(pcm, scores, bounds.start, bounds.end)
+                if scores is not None
+                else None
+            )
+            target = uncertain if fallback else clips
+            target.append(AudioClip(bounds, buf.getvalue(), speech))
     return clips
 
 

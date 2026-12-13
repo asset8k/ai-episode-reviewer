@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from pydantic import Field
+
 from ..schemas import Clip, Schema
 
 
@@ -12,6 +14,7 @@ class Shot(Clip):
     first: Keyframe
     middle: Keyframe
     last: Keyframe
+    sequence: list[Keyframe] = Field(default_factory=list)
     # Normalized mean luma and mean absolute frame difference within the shot.
     brightness: float
     motion: float

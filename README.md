@@ -7,15 +7,16 @@ A tool for reviewing AI-generated microdramas. It flags potential visual and edi
 Use Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv sync --locked
-uv run ai-episode-reviewer
+uv sync --locked --extra analysis
+uv run --extra analysis python -m ai_episode_reviewer.weights
+uv run --extra analysis ai-episode-reviewer
 ```
 
 Open [the health check](http://127.0.0.1:8000/health) to verify startup. It checks configuration locally without contacting OpenAI. Keep this process running while using the web interface.
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Audio transcription defaults to on. Set `TRANSCRIPTION_ENABLED=false` and restart the API to exclude all audio from OpenAI requests. With transcription enabled, `AUDIO_REVIEW_ENABLED=true` also enables an optional listening pass.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` for live calls. Transcription and the separate listening pass are enabled by default. Set `TRANSCRIPTION_ENABLED=false` and restart the API to exclude all audio from OpenAI requests. For transcription alone, set `AUDIO_REVIEW_ENABLED=false`.
 
-Run `uv run pytest -q` and `uv run ruff check src tests` for offline checks. Tests simulate provider responses.
+Run `uv run --extra analysis pytest -q` and `uv run --extra analysis ruff check src tests` for offline checks. Tests simulate provider responses.
 
 ## Testing frontend
 
@@ -57,11 +58,17 @@ Provisional matching considers notes within ±3 seconds, normalizes synonyms and
 
 For final evaluation, inspect the footage and candidate pairs. Add a `decisions` array to every run record and score again. In prediction order, enter a one-based note number for the same issue, `"valid_extra"` for a useful independent finding, or `"incorrect"` for an error or duplicate. Each reference can count once. A valid extra improves actionable precision and earns no reference recall credit. Reference F1 uses reference precision. Timing metrics use matched pairs only. Undefined metrics are null. Summary ratios pool counts across cuts.
 
-## Local computer vision
+## Local computer vision and speech detection
 
-Run `uv run python -m ai_episode_reviewer.weights` once to install [YuNet and SFace from OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models). Downloads are pinned and verified with SHA-256. The default destination is the ignored `.models/` directory. Set the environment variable `REVIEW_MODEL_DIR` to use another directory. For deployment, install at build time. No weights are fetched during requests. Missing or invalid weights disable the corresponding face analysis.
+The setup command installs [YuNet and SFace](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models), [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker) and [Silero VAD](https://github.com/snakers4/silero-vad). Downloads are pinned and verified with SHA-256. The default destination is the ignored `.models/` directory. Set the environment variable `REVIEW_MODEL_DIR` to use another directory. For deployment, install at build time. No weights are fetched during requests. The base installation without `--extra analysis` runs without MediaPipe and Silero. Use uv to retain a single headless OpenCV installation.
 
-The web reviewer selects up to 180 unique JPEGs for Luna. It prioritizes shot midpoints, then adds adjacent frame pairs around changes in brightness and motion. Optical flow measures local movement after subtracting overall translation. SSIM estimates stillness and recurring compositions. YuNet estimates framing from the largest visible face. SFace suggests earlier single-face views to compare. These cues are approximate. Face vectors stay in memory for the current cut. The visual prompt includes the selected images, timing and textual cues.
+The reviewer selects up to 180 timeline images, prioritizing shot midpoints and then adjacent pairs around changes in brightness and motion. Optical flow measures movement after subtracting overall translation. SSIM suggests recurring compositions. YuNet estimates face size and SFace suggests earlier single-face views. Face vectors stay local to the current review.
+
+For cuts with at least five selected shots, the reviewer can also build extra images from the source frames.
+
+- A chronological grid of up to six samples per shot shows the beginning, middle, end and moments near peak motion. The staging pass sees the grid. The pacing pass uses one image per shot so the extra frames do not look like edits.
+- A separate CPU process measures changes in brows, smile and jaw movement on selected single-face shots. The story pass gets numerical ranges, which cannot establish an emotion. A failed worker leaves the rest of the review available.
+- Up to nine face and wardrobe comparisons and five scene and prop comparisons show paired crops at higher detail. Terra or Luna checks them for continuity issues. The verifier also gets the two original views when checking these claims.
 
 Run `uv run python -m benchmarks.vision` with the private split manifest to measure development cuts without API calls. The process peak includes all cuts so far. The one-request baseline below remains separate for comparison.
 
@@ -79,7 +86,7 @@ GPT-6 Luna builds a compact episode reference. The following passes review the t
 
 Visual findings must cite a sampled frame in the target interval. The API reports incomplete coverage and returns an error if every review pass fails. The transcript and internal summary stay out of the response.
 
-The optional listening pass uses local word density and audio levels in 40 ms windows to select up to eight transcribed excerpts totaling at most 30 seconds. These cues describe the whole mix. They only select clips. One GPT-6.3 Astra call checks audible delivery when at least two transcripts and enough estimated budget remain. Audio findings appear in **All** and link to the start of the clip. This pass is off by default. It does not check lip sync.
+With the analysis extra and weights installed, Silero detects speech locally and trims long silences around each clip. If unavailable, the reviewer uses untrimmed windows. The listening pass uses word density, volume, pitch variation and pauses to select up to 22 transcribed excerpts totaling at most 68 seconds, favoring neighboring lines. Music and other voices can bias these cues. They guide selection only. One GPT-6.3 Astra call checks audible delivery when at least two transcripts and enough estimated budget remain. Audio findings appear in **All** and link to the start of the clip. This pass does not check lip sync.
 
 ## Frame verification
 
@@ -87,15 +94,17 @@ Luna consolidates duplicate suggestions and creates a preliminary shortlist. A s
 
 For episodes up to three minutes with 5–96 selected shot midpoints, a final editor sees the entire sequence at one image per shot. It selects up to six existing edits with frame evidence and can propose up to ten overlooked problems. Those additions receive their own frame checks and may also reach Priority. The editor uses Terra if the cost estimate allows it, otherwise Luna. If neither fits the remaining budget, the initial review stands.
 
+When time and shot counts meet the same limits and budget remains, two additional reviews inspect contact sheets for viewpoint, titles, acting and effects. These passes can use transcripts from non-silent windows the speech detector skipped. Only additional findings with a successful frame check are included.
+
 - **Priority** shows the strongest supported edits. Same-category suggestions that rely on a subset of the same comparison frames share one Priority slot. Select a finding to pause playback, then choose a time under **Compare frames** to inspect the cited views.
 - **All** includes lower-priority suggestions. **Needs review** means the preliminary shortlist and the frame check disagreed. Other rejected suggestions are removed.
 - **Unchecked** means the check failed, cited invalid evidence, or exceeded the verification allowance. These notes remain outside Priority. When there are no priority suggestions the app shows the complete remaining list.
 
-The backend requires each decision to cite its target and limits the UI to timestamps from the supplied frames. This validates references but cannot establish that the model interpreted the image correctly. Each verification round allows up to 12 groups, reserving an estimated $0.0025 each from the remaining $0.10 target. Actual usage can exceed the estimate, particularly on longer cuts.
+The backend requires each decision to cite its target and limits the UI to timestamps from the supplied frames. This validates references but cannot establish that the model interpreted the image correctly. Each verification round allows up to 12 groups, reserving an estimated $0.0025 each from the remaining $0.12 target. Actual usage can exceed the estimate, particularly on longer cuts.
 
 ### Reproducing a review
 
-Run `uv run python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results in `benchmarks/private/episode-review.json`. The run includes chronological findings, zero-based priority and disputed indices, and frame timestamps in the same order as the findings. Completed cuts are skipped on restart. Move previous results to another private filename before changing configurations.
+Run `uv run --extra analysis python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results in `benchmarks/private/episode-review.json`. The run includes chronological findings, zero-based priority and disputed indices, and frame timestamps in the same order as the findings. Completed cuts are skipped on restart. Move previous results to another private filename before changing configurations.
 
 With a frozen pre-verification run at `benchmarks/private/specialists.json`, run `uv run python -m benchmarks.verify` to check the development split and sampled timestamps offline. Adding `--live` replays only the verification requests and writes `benchmarks/private/verified.json`. Costs and times combine the saved run with its verification pass, excluding repeated preprocessing.
 
@@ -109,7 +118,7 @@ uv run python -m ai_episode_reviewer.media path/to/episode.mp4
 
 Add `--details` for shot boundaries, keyframe times, normalized brightness and motion, and 250 ms audio levels in dBFS. PyAV supplies FFmpeg decoding. The CLI uses no API keys or network services.
 
-Use `with preprocess(path_or_stream) as media:` from `ai_episode_reviewer.media` to access JPEGs and a 16 kHz mono WAV during a review. Each shot includes its first frame, an approximate midpoint and its last frame. Adjacent shots supply the before/after pair. Timestamps are seconds relative to the first video frame. Silent videos without an audio stream have no WAV. Files created by the context are removed on exit, including after exceptions. Caller-owned paths remain intact.
+Use `with preprocess(path_or_stream) as media:` from `ai_episode_reviewer.media` to access JPEGs and a 16 kHz mono WAV during a review. Each shot includes its first frame, an approximate midpoint, its last frame and up to three more samples around peak motion. Adjacent shots supply the before/after pair. Timestamps are seconds relative to the first video frame. Silent videos without an audio stream have no WAV. Files created by the context are removed on exit, including after exceptions. Caller-owned paths remain intact.
 
 Local processing defaults to 256 MiB, 10 minutes, 4K pixel count and 120 fps maximum. The measured duration follows the video track, so trailing audio beyond the last frame is trimmed.
 
@@ -121,4 +130,4 @@ Adding `--live` sends those images to OpenAI GPT-6 Luna at low detail and incurs
 
 ## Estimating review cost
 
-The reviewer estimates cost from reported input and output tokens and successfully transcribed audio duration. Images can be billed multiple times across passes. At the configured [standard rates](https://developers.openai.com/api/docs/pricing), 150,000 input and 10,000 output tokens on Luna cost $0.020. A further 25,000 input and 1,000 output tokens on [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) cost $0.030. Two minutes of [transcription](https://developers.openai.com/api/docs/models/gpt-transcribe) add $0.009, for an illustrative $0.059 before hosting. Actual cost varies with duration, shot count, output and incomplete requests. There is no hard billing cap.
+The reviewer estimates cost from reported input and output tokens and successfully transcribed audio duration. Images can be billed multiple times across passes. The default review targets $0.12 per short episode. It routes some checks to Luna when Terra would leave too little for verification and can skip optional passes. The configured rates live in `src/ai_episode_reviewer/usage.py`. Compare them with [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before estimating deployment costs. Reported costs exclude hosting. Actual charges can vary with duration, shot count, output and incomplete requests. There is no hard billing cap.

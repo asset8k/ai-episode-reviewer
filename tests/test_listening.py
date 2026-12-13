@@ -47,8 +47,8 @@ def test_clip_sampling_needs_transcribed_speech_and_stays_bounded():
     lines[-1].text = " "
     selected = select_clips(clips, lines)
     assert clips[-1] not in selected and clips[-2] in selected
-    assert sum(c.bounds.end - c.bounds.start for c in selected) <= 30
-    assert len(selected) <= 8
+    assert sum(c.bounds.end - c.bounds.start for c in selected) <= 68
+    assert len(selected) <= 22
     starts = [c.bounds.start for c in selected]
     assert starts == sorted(set(starts))
 
@@ -107,7 +107,7 @@ def test_opt_out_and_budget(flag):
     assert asyncio.run(listen(api, *samples(), Usage())) == ([], None)
     setattr(api.settings, flag, True)
     usage = Usage()
-    usage.tokens(TERRA, 99000, 0)
+    usage.tokens(TERRA, 119000, 0)
     notes, warning = asyncio.run(listen(api, *samples(), usage))
     assert not notes and "budget" in warning
     api.openai.assert_not_awaited()
@@ -121,9 +121,8 @@ def test_listening_failure_no_retries():
     api.openai.assert_awaited_once()
 
 
-def test_listening_requires_opt_in(monkeypatch):
+def test_listening_defaults_on_with_audio(monkeypatch):
     monkeypatch.delenv("AUDIO_REVIEW_ENABLED", raising=False)
     api = fake()
     api.settings = Settings(_env_file=None, transcription_enabled=True)
-    assert asyncio.run(listen(api, *samples(), Usage())) == ([], None)
-    api.openai.assert_not_awaited()
+    assert api.settings.audio_review_enabled

@@ -121,6 +121,11 @@ def test_review_endpoint(tmp_path, monkeypatch):
     from ai_episode_reviewer.app import create_app
     from ai_episode_reviewer.config import Settings
 
+    # This fixture uses a sine wave. Simulate detected speech for the API test.
+    monkeypatch.setattr(
+        "ai_episode_reviewer.dialogue.voice_activity",
+        lambda pcm: np.ones((len(pcm) + 511) // 512),
+    )
     app = create_app(Settings(_env_file=None, openai_api_key="test"))
     data = video(tmp_path / "episode.mp4").read_bytes()
     headers = {

@@ -15,6 +15,7 @@ class Observation(Schema):
     timestamp: float
     framing: Literal["close", "medium", "wide", "unknown"] = "unknown"
     faces: int | None = None
+    face_box: tuple[int, int, int, int] | None = None
     previous_similar_face: float | None = None
     previous_similar_view: float | None = None
     repeated_framing: int = 0
@@ -57,6 +58,8 @@ def face_data(image, detector, recognizer, observation):
         return None
     largest = max(faces, key=lambda face: face[2] * face[3]).copy()
     observation.framing = framing(largest[3] / reduced.shape[0])
+    if len(faces) == 1:
+        observation.face_box = tuple(round(float(v) / scale) for v in largest[:4])
     # Avoid implying continuity across different members of a group.
     if recognizer is None or len(faces) != 1 or largest[3] < 32:
         return None

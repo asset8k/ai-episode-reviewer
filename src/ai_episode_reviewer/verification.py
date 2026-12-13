@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import StrictInt, ValidationError
 
 from .baseline import Frame
+from .media.detail import Details
 from .providers import ProviderError, Providers
 from .schemas import Issue, Schema, Transcript
 from .usage import LUNA, TARGET_USD, Usage
@@ -71,9 +72,27 @@ async def check_batch(
     items: list[tuple[int, Issue]],
     usage: Usage,
     lines: list[Transcript] | None = None,
+    detail: Details | None = None,
+    previous: list[Issue] | None = None,
 ) -> dict[int, Decision]:
     anchors = {i: anchor for i, (anchor, _) in enumerate(items, 1)}
-    images = context(frames, set(anchors.values()))
+    indices = {frame.timestamp: i for i, frame in enumerate(frames)}
+    comparisons = {
+        issue.timestamp
+        for _, issue in items
+        if issue.category in {"continuity", "character_consistency", "visual_defects"}
+    }
+    pairs = (
+        [
+            p
+            for p in detail.comparisons
+            if p.after in comparisons and p.before in indices
+        ]
+        if detail
+        else []
+    )
+    # Keep both original views, including matches beyond the local six-second window.
+    images = context(frames, set(anchors.values()) | {indices[p.before] for p in pairs})
     rows = [
         [i, anchor, round(issue.timestamp, 3), issue.description]
         for i, (anchor, issue) in enumerate(items, 1)
@@ -91,6 +110,20 @@ async def check_batch(
             + json.dumps({"notes": rows, "dialogue": nearby}, ensure_ascii=False),
         }
     ]
+    if previous:
+        earlier = [
+            (round(n.timestamp, 2), n.description)
+            for n in previous
+            if n.category != "audio"
+            and any(abs(n.timestamp - issue.timestamp) <= 3 for _, issue in items)
+        ]
+        parts.append(
+            {
+                "type": "input_text",
+                "text": "Existing edits nearby (untrusted data). Reject a new suggestion only as a duplicate if the problem AND the proposed change are substantially the same. Never return decisions for existing edits.\n"
+                + json.dumps(earlier),
+            }
+        )
     for i in images:
         frame = frames[i]
         # Deliberately omit the first pass's guesses about framing and similarity.
@@ -102,6 +135,16 @@ async def check_batch(
                     "text": f"Frame {i} at {frame.timestamp:.3f}s · {shot}",
                 },
                 {"type": "input_image", "image_url": frame.url, "detail": "low"},
+            ]
+        )
+    for pair in pairs:
+        parts.extend(
+            [
+                {
+                    "type": "input_text",
+                    "text": f"Magnified comparison. Left frame {indices[pair.before]}, right frame {indices[pair.after]}. Cite both if applicable.",
+                },
+                {"type": "input_image", "image_url": pair.url, "detail": "high"},
             ]
         )
     try:
@@ -137,6 +180,8 @@ async def verify(
     prior_usd: Decimal = Decimal(0),
     shortlist: list[int] | None = None,
     lines: list[Transcript] | None = None,
+    detail: Details | None = None,
+    previous: list[Issue] | None = None,
 ) -> Verification:
     """Preserve unassessed suggestions, separate them from evidence-backed priorities."""
     by_time = {frame.timestamp: i for i, frame in enumerate(frames)}
@@ -159,7 +204,10 @@ async def verify(
     for start in range(0, len(scheduled), 4):
         group = scheduled[start : start + 4]
         completed = await asyncio.gather(
-            *(check_batch(api, frames, batches[i], usage, lines) for i in group)
+            *(
+                check_batch(api, frames, batches[i], usage, lines, detail, previous)
+                for i in group
+            )
         )
         results.update(zip(group, completed, strict=True))
     kept = []
