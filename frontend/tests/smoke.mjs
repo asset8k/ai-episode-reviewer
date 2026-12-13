@@ -62,6 +62,9 @@ try {
   await page.getByRole("button", { name: "Start review" }).click();
   await page.getByText(/2 transcribed clips/).waitFor();
   await page.getByText(/incomplete/).waitFor();
+  assert.equal(await page.locator(".finding").count(), 4);
+  assert.equal(await page.getByRole("button", { name: "All 4" }).getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "Priority 1" }).click();
   await page.locator(".finding").click();
   await page.waitForFunction(
     () =>

@@ -9,6 +9,7 @@ import numpy as np
 from pydantic import StrictInt, ValidationError
 
 from .baseline import Frame
+from .editorial import SEQUENCE
 from .media.detail import jpeg, tile
 from .providers import ProviderError, Providers
 from .schemas import Category, Issue, Schema, Transcript
@@ -36,17 +37,27 @@ class Edits(Schema):
     issues: list[Edit]
 
 
-def boards(shots: list[Frame], lines: list[Transcript]) -> list[dict]:
-    """Pack three shots in each 510px-wide image with an explicit panel map."""
+def boards(
+    shots: list[Frame],
+    lines: list[Transcript],
+    *,
+    ids: list[int] | None = None,
+    columns: int = 3,
+) -> list[dict]:
+    """Pack neighboring shots at phone scale with an explicit panel map."""
+    width = 512 // columns
+    if ids is None:
+        ids = list(range(len(shots)))
     parts = []
-    for first in range(0, len(shots), 3):
-        group = shots[first : first + 3]
+    for first in range(0, len(ids), columns):
+        group = ids[first : first + columns]
         images = []
         labels = []
-        for i, f in enumerate(group, first):
+        for i in group:
+            f = shots[i]
             data = base64.b64decode(f.url.partition(",")[2])
             picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-            images.append(tile(picture, 170, 302))
+            images.append(tile(picture, width, round(width * 16 / 9)))
             labels.append(f"{i} {f.context.split(',')[0]}")
         parts.extend(
             [
@@ -75,10 +86,12 @@ async def direct(
     lines: list[Transcript],
     usage: Usage,
     prior_usd: Decimal = Decimal(0),
+    *,
+    full_story: bool = False,
 ) -> tuple[list[Issue], bool]:
     """Use spare capacity for two independent readings. IDs bind to source shots."""
     remaining = TARGET_USD - usage.estimated_usd - prior_usd
-    if not 5 <= len(shots) <= 96 or remaining < Decimal("0.006"):
+    if not 5 <= len(shots) <= 120 or remaining < Decimal("0.006"):
         return [], False
     parts = await asyncio.to_thread(boards, shots, lines)
     # Leave funds for the other reader and subsequent frame checks.
@@ -106,9 +119,12 @@ async def direct(
         except (ProviderError, ValidationError, KeyError):
             return None
 
-    camera, acting = await asyncio.gather(read(CAMERA, model), read(ACTING, LUNA))
+    tasks = [read(CAMERA, model), read(ACTING, LUNA)]
+    if full_story:
+        tasks.append(read(SEQUENCE, LUNA))
+    reports = await asyncio.gather(*tasks)
     retained = []
-    for edits in (camera, acting):
+    for edits in reports:
         for item in (edits or [])[:12]:
             if (
                 not 0 <= item.shot < len(shots)
@@ -124,6 +140,6 @@ async def direct(
                     severity="minor",
                 )
             )
-    return sorted(
-        retained, key=lambda n: n.timestamp
-    ), camera is not None and acting is not None
+    return sorted(retained, key=lambda n: n.timestamp), all(
+        report is not None for report in reports
+    )

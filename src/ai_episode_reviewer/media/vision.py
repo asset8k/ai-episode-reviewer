@@ -17,6 +17,7 @@ class Observation(Schema):
     faces: int | None = None
     face_box: tuple[int, int, int, int] | None = None
     previous_similar_face: float | None = None
+    nearby_face: float | None = None
     previous_similar_view: float | None = None
     repeated_framing: int = 0
 
@@ -93,6 +94,14 @@ def observe(media: Media) -> Evidence:
                     )
                     if score >= 0.45:
                         obs.previous_similar_face = when
+                    # Keep a recent alternative for profile changes. It only
+                    # selects crops for inspection and never asserts identity.
+                    for other, t in reversed(history):
+                        if obs.timestamp - t > 9:
+                            break
+                        if float(feature @ other) >= 0.30:
+                            obs.nearby_face = t
+                            break
                 history.append((feature, obs.timestamp))
                 history = history[-40:]
             if obs.framing != "unknown":

@@ -90,6 +90,7 @@ def test_strips_and_pairs_use_time_order_and_real_images(tmp_path, monkeypatch):
         Observation(timestamp=i, face_box=(10, 30, 45, 60), framing="close")
         for i in range(6)
     ]
+    observations[3].nearby_face = 1.0
     observations[4].previous_similar_face = 0.0
     observations[5].previous_similar_view = 2.0
     monkeypatch.setattr(
@@ -108,7 +109,12 @@ def test_strips_and_pairs_use_time_order_and_real_images(tmp_path, monkeypatch):
     assert [
         int(image[y, x, 0]) for y in [128, 384] for x in [85, 255, 425]
     ] == pytest.approx([25 * i for i in range(6)], abs=3)
-    assert [(p.before, p.after) for p in results.comparisons] == [(0, 4), (2, 5)]
+    assert [(p.before, p.after) for p in results.comparisons] == [
+        (1, 3),
+        (0, 4),
+        (2, 5),
+    ]
+    assert results.comparisons[0].kind == "facial detail"
 
 
 def test_motion_is_shown_to_clarity_and_expression_to_story_only():
@@ -203,9 +209,9 @@ def test_director_only_accepts_shown_shots_within_budget():
         ),
         '{"issues":[]}',
     ]
-    assert asyncio.run(direct(api, shots, [], Usage(), Decimal("0.118"))) == ([], False)
+    assert asyncio.run(direct(api, shots, [], Usage(), Decimal("0.178"))) == ([], False)
     api.openai.assert_not_awaited()
-    issues, ok = asyncio.run(direct(api, shots, [], Usage(), Decimal("0.110")))
+    issues, ok = asyncio.run(direct(api, shots, [], Usage(), Decimal("0.170")))
     assert len(issues) == 1 and issues[0].timestamp == 2 and ok
     for call in api.openai.await_args_list:
         assert call.args[0] == LUNA
@@ -319,3 +325,24 @@ def test_second_read_preserves_original_evidence_and_only_adds_checked_notes(
     assert result.evidence_seconds == [[2], [4, 5]]
     assert result.priority_indices == [0, 1]
     assert "Omitted 1" in result.warnings[0]
+
+
+def test_insert_selection_spaces_textured_images_and_skips_faces(tmp_path):
+    shots, observations = [], []
+    for i in range(24):
+        path = tmp_path / f"detail-{i}.jpg"
+        texture = np.indices((128, 72)).sum(axis=0) // 8 % 2 * 255
+        assert cv2.imwrite(str(path), texture.astype(np.uint8))
+        shots.append(
+            SimpleNamespace(
+                start=i, end=i + 1, middle=Keyframe(timestamp=i + 0.5, path=path)
+            )
+        )
+        observations.append(Observation(timestamp=i + 0.5, faces=int(i == 23)))
+    result = detail.inserts(
+        SimpleNamespace(shots=shots),
+        SimpleNamespace(shots=observations),
+        {o.timestamp for o in observations},
+    )
+    assert len(result) == 8 and 23.5 not in result
+    assert min(np.diff(sorted(result))) >= 2

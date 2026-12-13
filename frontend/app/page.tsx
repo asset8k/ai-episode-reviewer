@@ -70,7 +70,7 @@ export default function Home() {
   const [result, setResult] = useState<Result | null>(null);
   const [active, setActive] = useState(-1);
   const [selectedTime, setSelectedTime] = useState(0);
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useState(true);
   const priority = result?.priority_indices ?? [];
   const hasMore =
     result && priority.length > 0 && priority.length < result.issues.length;
@@ -129,7 +129,7 @@ export default function Home() {
         );
         return;
       }
-      setShowAll(false);
+      setShowAll(true);
       setResult(data);
     } catch {
       setError(
@@ -400,8 +400,8 @@ export default function Home() {
           action and follows the story across cuts.
         </p>
         <p>
-          Select a finding to pause at the sampled frame or the start of an
-          audio clip. Press play to hear the line. When more frames
+          Select a finding to pause at the sampled frame or near a
+          flagged phrase. Press play to hear the line. When more frames
           support the note, select their timecodes to compare. Priority shows
           the strongest visual findings. All includes audio and other suggestions,
           flags disagreements between AI checks and marks unchecked notes.

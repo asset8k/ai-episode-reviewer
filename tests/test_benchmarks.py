@@ -150,3 +150,72 @@ def test_priority_subset_preserves_adjudication_and_cost():
         run.priority_indices = bad
         with pytest.raises(ValueError):
             run.priority_only()
+
+
+def test_graded_review_separates_usefulness_from_reference_credit():
+    from benchmarks.audit import Audit, Judgment, audit, fingerprint
+
+    cut, run = sample(
+        [(3, "subject unclear"), (6, "hold longer"), (20, "abrupt ending")],
+        [
+            (0, "title ambiguous"),
+            (6, "wrong action"),
+            (9, "real extra"),
+            (10, "repeat"),
+            (11, "invented"),
+        ],
+    )
+    run.priority_indices = [0, 2]
+    labels = Audit(
+        video=cut.video,
+        fingerprint=fingerprint(cut, run),
+        judgments=[
+            Judgment(kind="direct", reference=1, useful=True, reason="Same ambiguity"),
+            Judgment(kind="partial", reference=2, useful=False, reason="Wrong actor"),
+            Judgment(kind="extra", useful=True, reason="Additional edit"),
+            Judgment(kind="duplicate", useful=False, reason="Repeats item 3"),
+            Judgment(kind="unsupported", useful=False, reason="Missing evidence"),
+        ],
+    )
+    result = audit({cut.video: cut}, [run], [labels], "dev")
+    assert result["all"]["direct_recall"] == 1 / 3
+    assert result["all"]["inclusive_recall"] == 2 / 3
+    assert result["all"]["useful_match_recall"] == 1 / 3
+    assert result["all"]["actionable_precision"] == 2 / 5
+    assert result["priority"]["direct_precision"] == 1 / 2
+    assert result["priority"]["actionable_precision"] == 1
+    assert result["cuts"][cut.video]["unmatched_references"] == [3]
+    assert run.decisions is None
+    for invalid in (
+        [],
+        [labels, labels],
+        [labels.model_copy(update={"judgments": labels.judgments[:1]})],
+    ):
+        with pytest.raises(ValueError):
+            audit({cut.video: cut}, [run], invalid, "dev")
+    for bad in (1, 3):
+        labels.judgments[1].reference = bad
+        with pytest.raises(ValueError):
+            audit({cut.video: cut}, [run], [labels], "dev")
+    labels.judgments[1].reference = 2
+    run.review.issues.reverse()
+    with pytest.raises(ValueError, match="Stale"):
+        audit({cut.video: cut}, [run], [labels], "dev")
+
+
+@pytest.mark.parametrize(
+    "kind,ref,useful",
+    [
+        ("direct", None, True),
+        ("partial", True, True),
+        ("extra", 1, True),
+        ("extra", None, False),
+        ("duplicate", None, True),
+        ("unsupported", None, True),
+    ],
+)
+def test_invalid_graded_decisions(kind, ref, useful):
+    from benchmarks.audit import Judgment
+
+    with pytest.raises(ValueError):
+        Judgment(kind=kind, reference=ref, useful=useful, reason="Some evidence")

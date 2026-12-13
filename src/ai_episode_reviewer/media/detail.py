@@ -34,6 +34,7 @@ class Comparison:
 class Details:
     strips: dict[float, Strip] = field(default_factory=dict)
     comparisons: list[Comparison] = field(default_factory=list)
+    inserts: dict[float, str] = field(default_factory=dict)
 
 
 def facial_motion(sequences: list[list[Keyframe]]) -> list[str]:
@@ -105,11 +106,13 @@ def detail_pairs(
     }
     faces = []
     views = []
+    close = []
     for obs in observations:
         if obs.timestamp not in times:
             continue
         for before, kind in (
             (obs.previous_similar_face, "face and wardrobe"),
+            (obs.nearby_face, "facial detail"),
             (obs.previous_similar_view, "scene and props"),
         ):
             if before not in times or not 0.3 <= obs.timestamp - before <= 40:
@@ -117,7 +120,15 @@ def detail_pairs(
             a, first = by_time[before]
             b, second = by_time[obs.timestamp]
             left, right = cv2.imread(str(a.path)), cv2.imread(str(b.path))
-            if kind == "face and wardrobe":
+            if kind == "facial detail":
+                if not first.face_box or not second.face_box:
+                    continue
+                left, right = (
+                    face_detail(left, first.face_box),
+                    face_detail(right, second.face_box),
+                )
+                group = close
+            elif kind == "face and wardrobe":
                 if not first.face_box or not second.face_box:
                     continue
                 left, right = crop(left, first), crop(right, second)
@@ -136,7 +147,40 @@ def detail_pairs(
     def top(group, limit):
         return [p for _, p in sorted(group, key=lambda v: -v[0])[:limit]]
 
-    return sorted(top(faces, 9) + top(views, 5), key=lambda p: p.after)
+    return sorted(top(faces, 9) + top(close, 6) + top(views, 5), key=lambda p: p.after)
+
+
+def face_detail(image: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+    x, y, w, h = box
+    patch = image[
+        max(0, y - h // 8) : y + h + h // 8, max(0, x - w // 8) : x + w + w // 8
+    ]
+    return patch if patch.size else image
+
+
+def inserts(media: Media, evidence: Evidence, times: set[float]) -> dict[float, str]:
+    """Keep a few detailed object/text views. Edge density only guides sampling."""
+    choices = []
+    for shot, obs in zip(media.shots, evidence.shots, strict=True):
+        if (
+            obs.timestamp not in times
+            or obs.faces
+            or obs.face_box
+            or shot.end - shot.start < 0.25
+        ):
+            continue
+        gray = cv2.imread(str(shot.middle.path), cv2.IMREAD_GRAYSCALE)
+        edges = cv2.Canny(gray, 60, 150)
+        choices.append(
+            (cv2.countNonZero(edges) / edges.size, obs.timestamp, shot.middle.path)
+        )
+    kept = {}
+    for score, t, path in sorted(choices, reverse=True):
+        if score > 0.01 and all(abs(t - s) >= 2 for s in kept):
+            kept[t] = jpeg(cv2.imread(str(path)))
+        if len(kept) == 8:
+            break
+    return kept
 
 
 def details(media: Media, evidence: Evidence, times: set[float]) -> Details:
@@ -168,4 +212,5 @@ def details(media: Media, evidence: Evidence, times: set[float]) -> Details:
             tuple(k.timestamp for k in row), jpeg(board), motion.get(t, "")
         )
     result.comparisons = detail_pairs(media, evidence.shots, times)
+    result.inserts = inserts(media, evidence, times)
     return result

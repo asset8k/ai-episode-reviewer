@@ -3,7 +3,7 @@
 import asyncio
 import json
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,29 +11,21 @@ from pydantic import StrictInt, ValidationError
 
 from . import editorial
 from .baseline import Frame
+from .commission import commission
 from .consolidation import consolidate
-from .dialogue import AudioClip, audio_context, split_audio, transcribe
+from .dialogue import audio_context, split_audio, transcribe
 from .direction import direct
 from .listening import listen
 from .media import preprocess
-from .media.detail import Details, details
+from .media.detail import details
 from .media.vision import observe
+from .pacing import Timing
 from .providers import ProviderError, Providers
-from .schemas import Category, Clip, Issue, Review, Schema, Transcript
+from .review_types import Episode, NarrativeReview, Proposals, distinct_priorities
+from .schemas import Category, Clip, Issue, Schema, Transcript
 from .usage import LUNA, RATES, TARGET_USD, TERRA, Usage
 from .verification import verify
 from .visual_review import select_frames
-
-
-@dataclass
-class Episode:
-    duration: float
-    frames: list[Frame]
-    dialogue: list[AudioClip]
-    level_changes: list[float]
-    cuts: list[float]
-    detail: Details = field(default_factory=Details)
-    uncertain: list[AudioClip] = field(default_factory=list)
 
 
 def prepare(path: Path, audio: bool) -> Episode:
@@ -52,6 +44,11 @@ def prepare(path: Path, audio: bool) -> Episode:
             [s.start for s in media.shots],
             details(media, observations, times),
             uncertain,
+            [
+                Timing(s.start, s.end, s.motion, s.brightness)
+                for s in media.shots
+                if s.middle.timestamp in times
+            ],
         )
 
 
@@ -71,28 +68,6 @@ class Finding(Schema):
 
 class Findings(Schema):
     issues: list[Finding]
-
-
-class NarrativeReview(Review):
-    priority_indices: list[int]
-    evidence_seconds: list[list[float]]
-    disputed_indices: list[int]
-    transcript_segments: int
-    warnings: list[str]
-
-    def chronological(self) -> "NarrativeReview":
-        """Apply the same stable sort to every index and evidence list."""
-        order = sorted(range(len(self.issues)), key=lambda i: self.issues[i].timestamp)
-        priority = set(self.priority_indices)
-        disputed = set(self.disputed_indices)
-        return self.model_copy(
-            update={
-                "issues": [self.issues[i] for i in order],
-                "evidence_seconds": [self.evidence_seconds[i] for i in order],
-                "priority_indices": [j for j, i in enumerate(order) if i in priority],
-                "disputed_indices": [j for j, i in enumerate(order) if i in disputed],
-            }
-        )
 
 
 OVERVIEW = """Create a compact continuity reference for editors of this vertical microdrama from the whole timeline.
@@ -156,12 +131,14 @@ class Pass:
         }
 
 
-def plan(episode: Episode) -> list[Pass]:
+def plan(episode: Episode, *, ensemble: bool = False) -> list[Pass]:
     indexed = list(enumerate(episode.frames))
     mids = [pair for pair in indexed if pair[1].context != "cut boundary"] or indexed
     # Bound Terra to four requests and split on shot starts so the preceding
     # dialogue and the reaction belong to the same sequence where possible.
-    story_model = TERRA if len(mids) <= 96 and episode.duration <= 180 else LUNA
+    story_model = (
+        TERRA if not ensemble and len(mids) <= 96 and episode.duration <= 180 else LUNA
+    )
 
     def boundary(index: int) -> float:
         if not index:
@@ -187,12 +164,15 @@ def plan(episode: Episode) -> list[Pass]:
             )
         )
     spans = windows(episode)
-    for name, rubric, width, padding in [
+    lenses = [
         ("Clarity", editorial.CLARITY, 1, 3),
         ("Rhythm", editorial.RHYTHM, 1, 3),
         ("Continuity", editorial.CONTINUITY, 3, 7),
         ("Visual defects", editorial.DEFECTS, 2, 1),
-    ]:
+    ]
+    if ensemble:
+        lenses.append(("Replay", editorial.REPLAY, 2, 4))
+    for name, rubric, width, padding in lenses:
         if name == "Clarity" and len(mids) < 5:
             # A single short exchange already fits in the story pass.
             continue
@@ -230,7 +210,7 @@ async def inspect(
     nearby = [
         t
         for t in lines
-        if (story or check.name == "Clarity")
+        if (story or check.name in ("Clarity", "Replay"))
         and t.start < span.end + 2
         and t.end > span.start - 2
     ]
@@ -299,13 +279,25 @@ def grounded_issues(
     return issues
 
 
-async def analyze_episode(
-    api: Providers, episode: Episode, usage: Usage
-) -> NarrativeReview:
+def panel_enabled(episode: Episode) -> bool:
+    count = sum(f.context != "cut boundary" for f in episode.frames)
+    return 5 <= count <= 120 and episode.duration <= 180
+
+
+async def propose(
+    api: Providers, episode: Episode, usage: Usage, *, ensemble: bool
+) -> Proposals:
     if not episode.frames:
         raise ProviderError("No frames available for review")
     warnings = []
-    lines, failed = await transcribe(api, episode.dialogue, usage)
+    # Transcribe the complete set of non-silent windows once for short cuts.
+    # Weak speech under music should inform every reader, including the listener.
+    clips = (
+        sorted(episode.dialogue + episode.uncertain, key=lambda c: c.bounds.start)
+        if ensemble
+        else episode.dialogue
+    )
+    lines, failed = await transcribe(api, clips, usage)
     if failed:
         warnings.append(
             f"Transcription unavailable for {failed} audio segments. Dialogue coverage is incomplete."
@@ -332,7 +324,7 @@ async def analyze_episode(
         warnings.append("Episode summary unavailable. Reviewed local sequences only.")
         memory = "Unavailable"
 
-    checks = plan(episode)
+    checks = plan(episode, ensemble=ensemble)
     limit = asyncio.Semaphore(4)
 
     async def run(check: Pass):
@@ -350,7 +342,7 @@ async def analyze_episode(
                 f"{check.span.start:.1f}–{check.span.end:.1f}s"
             )
         else:
-            issues.extend(result)
+            issues.extend((check.name, n) for n in result)
     for name, gaps in missed.items():
         warnings.append(f"{name} unavailable for " + ", ".join(gaps))
     if episode.detail.comparisons:
@@ -360,8 +352,34 @@ async def analyze_episode(
                 "Detailed comparisons unavailable. Reviewed the original frames."
             )
         else:
-            issues.extend(extra)
-    issues.sort(key=lambda issue: issue.timestamp)
+            issues.extend(("Compare", n) for n in extra)
+    if ensemble:
+        shots = [f for f in episode.frames if f.context != "cut boundary"]
+        (global_notes, complete), (audio, warning) = await asyncio.gather(
+            direct(api, shots, lines, usage, full_story=True),
+            listen(api, clips, lines, usage),
+        )
+        if not complete:
+            warnings.append("Some whole-episode perspectives were unavailable.")
+        if warning:
+            warnings.append(warning)
+        issues.extend(("Director", n) for n in global_notes)
+        issues.extend(("Listening", n) for n in audio)
+    issues.sort(key=lambda pair: pair[1].timestamp)
+    return Proposals(issues, lines, warnings, memory, transcription_complete=not failed)
+
+
+async def analyze_episode(
+    api: Providers, episode: Episode, usage: Usage, *, classic: bool = False
+) -> NarrativeReview:
+    ensemble = not classic and panel_enabled(episode)
+    draft = await propose(api, episode, usage, ensemble=ensemble)
+    lines, warnings = draft.lines, draft.warnings
+    if ensemble:
+        if not lines:
+            warnings.append("Visual review only. No transcript available.")
+        return await commission(api, episode, draft, usage)
+    issues = [n for _, n in draft.items]
     issues, shortlist, consolidated = await consolidate(api, issues, usage)
     if not consolidated:
         warnings.append("Feedback consolidation unavailable. Some findings may repeat.")
@@ -386,8 +404,7 @@ async def analyze_episode(
     audio, warning = await listen(api, episode.dialogue, lines, usage)
     if warning:
         warnings.append(warning)
-    # Audio notes link to the clip start for playback. Only frame-checked edits
-    # can be promoted to Priority or have comparison frames.
+    # Only frame-checked edits can reach Priority or have comparison frames.
     review = NarrativeReview(
         duration_seconds=episode.duration,
         issues=checked.issues + audio,
@@ -399,7 +416,7 @@ async def analyze_episode(
     ).chronological()
     review = await final_cut(api, episode, review, usage)
     review = await second_read(api, episode, review, usage)
-    if not failed and not review.transcript_segments:
+    if not review.transcript_segments:
         review.warnings.append("Visual review only. No transcript available.")
     elif not lines and review.transcript_segments:
         review.warnings.append(
@@ -498,27 +515,6 @@ async def final_cut(
 
     final.priority_indices = distinct_priorities(final)
     return final
-
-
-def distinct_priorities(review: NarrativeReview) -> list[int]:
-    """Give one Priority slot to same-category notes covering the same sequence.
-
-    A strict subset of comparison frames adds no new visual evidence. Keep
-    the broader comparison and leave the narrower suggestion in All.
-    """
-    kept = []
-    for i in sorted(
-        review.priority_indices, key=lambda i: -len(review.evidence_seconds[i])
-    ):
-        refs = set(review.evidence_seconds[i])
-        if len(refs) >= 2 and any(
-            review.issues[i].category == review.issues[j].category
-            and refs.issubset(review.evidence_seconds[j])
-            for j in kept
-        ):
-            continue
-        kept.append(i)
-    return sorted(kept)
 
 
 class Difference(Schema):

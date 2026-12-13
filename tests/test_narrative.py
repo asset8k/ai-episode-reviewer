@@ -325,7 +325,7 @@ def test_editor_falls_back_on_outage_and_respects_remaining_budget():
     video = Episode(12, [Frame(t, "image") for t in range(10)], [], [], [])
     api.openai.side_effect = ProviderError()
     usage = Usage()
-    usage.tokens(TERRA, 113000, 0)
+    usage.tokens(TERRA, 173000, 0)
     result = asyncio.run(final_cut(api, video, initial_review(), usage))
     assert result.priority_indices == [1] and result.warnings
     assert api.openai.await_args.args[0] == LUNA

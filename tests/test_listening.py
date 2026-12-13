@@ -43,12 +43,12 @@ def fake():
 
 
 def test_clip_sampling_needs_transcribed_speech_and_stays_bounded():
-    clips, lines = samples(14)
+    clips, lines = samples(44)
     lines[-1].text = " "
     selected = select_clips(clips, lines)
     assert clips[-1] not in selected and clips[-2] in selected
-    assert sum(c.bounds.end - c.bounds.start for c in selected) <= 68
-    assert len(selected) <= 22
+    assert sum(c.bounds.end - c.bounds.start for c in selected) <= 104
+    assert len(selected) <= 38
     starts = [c.bounds.start for c in selected]
     assert starts == sorted(set(starts))
 
@@ -57,7 +57,7 @@ def test_audio_evidence_and_cost():
     def respond(request):
         body = json.loads(request.content)
         assert body["model"] == ASTRA and body["store"] is False
-        assert body["max_output_tokens"] <= 448
+        assert body["max_output_tokens"] <= 600
         audio = [
             part
             for part in body["input"][0]["content"]
@@ -67,7 +67,12 @@ def test_audio_evidence_and_cost():
             p["audio_url"].startswith("data:audio/wav;base64,") for p in audio
         )
         result = json.dumps(
-            {"issues": [{"clip": i, "note": "Check emphasis."} for i in (2, 2, 0, 9)]}
+            {
+                "issues": [
+                    {"clip": i, "offset": 0, "note": "Check emphasis."}
+                    for i in (2, 2, 0, 9)
+                ]
+            }
         )
         return httpx.Response(
             200,
@@ -107,7 +112,7 @@ def test_opt_out_and_budget(flag):
     assert asyncio.run(listen(api, *samples(), Usage())) == ([], None)
     setattr(api.settings, flag, True)
     usage = Usage()
-    usage.tokens(TERRA, 119000, 0)
+    usage.tokens(TERRA, 179000, 0)
     notes, warning = asyncio.run(listen(api, *samples(), usage))
     assert not notes and "budget" in warning
     api.openai.assert_not_awaited()
@@ -126,3 +131,18 @@ def test_listening_defaults_on_with_audio(monkeypatch):
     api = fake()
     api.settings = Settings(_env_file=None, transcription_enabled=True)
     assert api.settings.audio_review_enabled
+
+
+def test_phrase_offset_has_preroll_and_falls_back_to_the_clip_start():
+    api = fake()
+    api.openai.return_value = json.dumps(
+        {
+            "issues": [
+                {"clip": 1, "offset": 2.0, "note": "Hold the stressed syllable."},
+                {"clip": 2, "offset": 4.0, "note": "Separate the last words."},
+            ]
+        }
+    )
+    notes, warning = asyncio.run(listen(api, *samples(), Usage()))
+    assert warning is None
+    assert [n.timestamp for n in notes] == pytest.approx([1.78, 4])

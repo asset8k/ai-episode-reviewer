@@ -19,7 +19,9 @@ from .dataset import MANIFEST, ROOT, load
 from .scoring import Run
 
 
-async def run(output: Path, live: bool, narrative: bool = False):
+async def run(
+    output: Path, live: bool, narrative: bool = False, *, classic: bool = False
+):
     if not MANIFEST.exists():
         raise ValueError("Missing private split manifest")
     videos = [c.video for c in load().values() if c.primary and c.split == "dev"]
@@ -47,7 +49,7 @@ async def run(output: Path, live: bool, narrative: bool = False):
                 continue
             usage = Usage()
             if narrative:
-                analysis = await analyze_episode(api, episode, usage)
+                analysis = await analyze_episode(api, episode, usage, classic=classic)
                 print(analysis.transcript_segments, "transcribed", analysis.warnings)
                 for model in sorted({c.model for c in usage.charges}):
                     calls = [c for c in usage.charges if c.model == model]
@@ -95,6 +97,22 @@ if __name__ == "__main__":
     parser.add_argument(
         "--narrative", action="store_true", help="Run the full episode reviewer"
     )
+    parser.add_argument(
+        "--classic",
+        action="store_true",
+        help="Compare with the previous consolidation and verification pipeline",
+    )
     args = parser.parse_args()
+    if args.classic and not args.narrative:
+        parser.error("--classic requires --narrative")
     name = "episode-review.json" if args.narrative else "luna-baseline.json"
-    asyncio.run(run(Path("benchmarks/private") / name, args.live, args.narrative))
+    if args.classic:
+        name = "classic-review.json"
+    asyncio.run(
+        run(
+            Path("benchmarks/private") / name,
+            args.live,
+            args.narrative,
+            classic=args.classic,
+        )
+    )
