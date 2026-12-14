@@ -14,9 +14,9 @@ I froze the reviewer before testing. I ran a fresh review of every annotated cut
 | Seven alternate cuts | 6/39 (15.4%) | 10/39 (25.6%) | 6/223 (2.7%) | 160/223 (71.7%) | $0.178 | 177 s |
 | All annotated cuts | 27/143 (18.9%) | 42/143 (29.4%) | 27/381 (7.1%) | 274/381 (71.9%) | $0.175 | 174 s |
 
-**The reviewer caught 18 of 64 notes on the three examples (28.1%).** That is about eight percentage points above the brief’s reference figure on the development material. The result was uneven. Episode C contributed 13 of the 18 matches. A useful catch was a reaction that lasted only 0.67 seconds before the edit cut to an insert.
+**The reviewer caught 18 of 64 notes on the three examples (28.1%).** That is about eight percentage points above the brief’s reference figure on the development material. The result was uneven. *The Haunted Crew* (episode 01, v2) contributed 13 of the 18 matches. A useful catch was a reaction that lasted only 0.67 seconds before the edit cut to an insert.
 
-**On the two held-out episodes it found 3 of 40 notes directly (7.5%).** Several notes requested specific creative decisions such as changing a line, an interruption or an actor’s intent. The reviewer often suggested a framing or pacing change instead. Episode E lasted about 210 seconds and used the simpler long-cut path. Its results included repeated notes about the same movement. This is a reason to test longer sequences separately, not evidence that duration alone caused the gap.
+**On the two held-out episodes it found 3 of 40 notes directly (7.5%).** Several notes requested specific creative decisions such as changing a line, an interruption or an actor’s intent. The reviewer often suggested a framing or pacing change instead. *The Villain's Therapist* (episode 01, v1) lasted about 210 seconds and used the simpler long-cut path. Its results included repeated notes about the same movement. This is a reason to test longer sequences separately, not evidence that duration alone caused the gap.
 
 **Across the five primary cuts direct recall was 21/104 (20.2%).** This small test does not establish a consistent advantage on unseen episodes. The tool is most useful as an editor’s first pass. Extra suggestions can be worth inspecting without matching a strategist’s exact request.
 
@@ -24,7 +24,15 @@ The totals pool individual reference notes. Each episode has one primary cut. Al
 
 ## Results by cut
 
-Episode letters are anonymous. The first three rows correspond to the examples used during development. D and E were held out by episode. Each version was scored against its own notes.
+I split the videos by episode. All versions of each episode stayed in the same group. *Bound to the Demon King* appears in both groups because I used episode 04 for development and held out episode 06. I scored each version against its own notes.
+
+| ID | Series | Episode | Group | Primary cut | Other annotated cuts |
+| --- | --- | --- | --- | --- | --- |
+| A | Bound to the Demon King | 04 | Development | v1 | v2 |
+| B | Everyone But Her | 12 | Development | v3 | v1, v2, v4 |
+| C | The Haunted Crew | 01 | Development | v2 | — |
+| D | Bound to the Demon King | 06 | Held out | v2 | v3, v4 |
+| E | The Villain's Therapist | 01 | Held out | v1 | v2 |
 
 | Cut | Role | Runtime | Direct / notes | Partial | Useful / returned | Other useful edits | Unsupported or duplicate | Median offset | Cost | Processing | Warnings |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
