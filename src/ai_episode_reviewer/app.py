@@ -10,13 +10,14 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .providers import Providers
-from .review import router
+from .review import PUBLIC_DAILY_REVIEW_LIMIT, router
 
 
 class Health(BaseModel):
     status: str
     providers_configured: bool
     transcription_enabled: bool
+    public_review_limit_per_24h_per_instance: int | None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -52,6 +53,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status="ok",
             providers_configured=config.configured,
             transcription_enabled=config.transcription_enabled,
+            public_review_limit_per_24h_per_instance=(
+                PUBLIC_DAILY_REVIEW_LIMIT
+                if config.frontend_origin or os.getenv("FASTAPICLOUD_DEPLOYMENT_ID")
+                else None
+            ),
         )
 
     return app

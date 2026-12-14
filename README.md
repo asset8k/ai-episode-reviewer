@@ -66,7 +66,7 @@ Longer or unusually sparse or dense cuts use a simpler consolidation and verific
 - The backend removes the temporary upload and extracted files before sending sampled images, derived text and enabled audio excerpts to OpenAI. The app has no database. Only upload footage you can share with that provider.
 - Set `TRANSCRIPTION_ENABLED=false` to exclude audio from provider requests. Set `AUDIO_REVIEW_ENABLED=false` to keep transcription and skip the listening pass. Restart the backend after changing settings.
 - The server estimates a $0.20 review budget using configured rates, reported tokens and transcribed audio duration. It reserves for pending calls and full output allowances. This is an application estimate, not a provider billing guarantee. Hosting is excluded. See [usage.py](src/ai_episode_reviewer/usage.py).
-- The public demo does not need a login. It admits one review at a time and allows up to 12 paid review starts per 24 hours per running backend instance. That limit resets when the instance restarts and is not an account-wide spending cap.
+- The public demo does not need a login. It admits one review at a time and allows up to five paid review starts per 24 hours per running backend instance. That limit resets when the instance restarts and is not an account-wide spending cap.
 - Weights are downloaded once and verified by SHA-256. Set `REVIEW_MODEL_DIR` to override `.models/`. For the weight sources and exact revisions see [weights.py](src/ai_episode_reviewer/weights.py).
 
 ## Verification

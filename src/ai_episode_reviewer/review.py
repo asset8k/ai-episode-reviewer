@@ -17,7 +17,7 @@ from .providers import ProviderError
 from .usage import ASTRA, LUNA, TERRA, Usage
 
 router = APIRouter()
-PUBLIC_DAILY_REVIEW_LIMIT = 12
+PUBLIC_DAILY_REVIEW_LIMIT = 5
 PUBLIC_WINDOW_SECONDS = 24 * 60 * 60
 
 
