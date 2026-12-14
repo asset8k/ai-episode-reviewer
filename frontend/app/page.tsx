@@ -359,23 +359,33 @@ export default function Home() {
                         ? "You can keep watching while the review runs."
                         : result
                           ? "No findings in the material reviewed."
-                          : "Start a review to see timecoded notes here."}
+                          : hostedReview && !accessCode.trim()
+                            ? "Enter the reviewer code below to start."
+                            : "Start a review to see timecoded notes here."}
                     </p>
                   </div>
                 )}
               </div>
               <div className="actions">
                 {hostedReview && (
-                  <label>
-                    Reviewer access code{" "}
+                  <div className="review-access">
+                    <label htmlFor="review-access-code">Reviewer access code</label>
                     <input
+                      id="review-access-code"
                       type="password"
+                      placeholder="Paste your access code"
+                      aria-describedby="review-access-hint"
                       autoComplete="off"
+                      spellCheck={false}
                       value={accessCode}
                       onChange={(event) => setAccessCode(event.target.value)}
                       disabled={busy}
+                      required
                     />
-                  </label>
+                    <p id="review-access-hint">
+                      Use the code from your submission email to unlock Start review.
+                    </p>
+                  </div>
                 )}
                 {result && (
                   <div className="metrics">
