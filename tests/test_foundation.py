@@ -179,3 +179,26 @@ def test_two_minute_budget_scenario():
     usage.tokens(TERRA, 35000, 4096)
     usage.audio(120)
     assert usage.estimated_usd == Decimal("0.079028")
+
+
+def test_hosted_review_requires_access_code():
+    async def check(code, candidate, expected):
+        from pydantic import SecretStr
+
+        cfg = config()
+        cfg.frontend_origin = "https://review.example.com"
+        if code is not None:
+            cfg.review_access_code = SecretStr(code)
+        app = create_app(cfg)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            response = await client.post("/review", headers={"X-Review-Code": candidate})
+            assert response.status_code == expected
+
+    asyncio.run(check(None, "", 503))
+    asyncio.run(check("test-only-code", "wrong", 401))
+    asyncio.run(check("test-only-code", "test-only-code", 415))

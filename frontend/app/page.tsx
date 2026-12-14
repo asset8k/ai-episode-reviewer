@@ -36,6 +36,7 @@ type Result = {
   transcript_segments: number;
 };
 const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const hostedReview = api.startsWith("https://");
 const audioPrerollSeconds = 0.45;
 const categories: Record<string, string> = {
   character_consistency: "Character consistency",
@@ -66,6 +67,7 @@ export default function Home() {
   const [ready, setReady] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState("");
+  const [accessCode, setAccessCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
@@ -118,7 +120,10 @@ export default function Home() {
       const res = await fetch(api + "/review", {
         method: "POST",
         body: clip.file,
-        headers: { "Content-Type": "application/octet-stream" },
+        headers: {
+          "Content-Type": "application/octet-stream",
+          ...(accessCode.trim() ? { "X-Review-Code": accessCode.trim() } : {}),
+        },
         signal: AbortSignal.timeout(600000),
       });
       const data = await res.json();
@@ -360,6 +365,18 @@ export default function Home() {
                 )}
               </div>
               <div className="actions">
+                {hostedReview && (
+                  <label>
+                    Reviewer access code{" "}
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={accessCode}
+                      onChange={(event) => setAccessCode(event.target.value)}
+                      disabled={busy}
+                    />
+                  </label>
+                )}
                 {result && (
                   <div className="metrics">
                     <Clock3 size={15} />
@@ -370,7 +387,7 @@ export default function Home() {
                 <button
                   className="primary"
                   onClick={review}
-                  disabled={!ready || busy}
+                  disabled={!ready || busy || (hostedReview && !accessCode.trim())}
                 >
                   {result ? <RefreshCw size={18} /> : <Sparkles size={18} />}
                   {busy

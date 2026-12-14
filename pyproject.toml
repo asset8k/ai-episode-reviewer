@@ -8,7 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115,<1",
+    "fastapi[standard]>=0.115,<1",
     "uvicorn>=0.34,<1",
     "httpx>=0.28,<1",
     "pydantic-settings>=2.7,<3",
@@ -16,6 +16,8 @@ dependencies = [
     "scenedetect-headless>=0.7.4,<0.8",
     "opencv-python-headless>=4.10,<5",
     "numpy>=2,<3",
+    "mediapipe>=0.10.31,<0.11",
+    "onnxruntime>=1.20,<2",
 ]
 
 [dependency-groups]
@@ -34,6 +36,9 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.fastapi]
+entrypoint = "ai_episode_reviewer.app:app"
 
 [project.optional-dependencies]
 analysis = [

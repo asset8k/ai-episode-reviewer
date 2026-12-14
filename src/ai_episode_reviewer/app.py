@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 import httpx
@@ -22,6 +23,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if os.getenv("FASTAPICLOUD_DEPLOYMENT_ID"):
+            from .weights import install
+
+            await asyncio.to_thread(install)
         async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10)) as http:
             app.state.providers = Providers(config, http)
             app.state.review_lock = asyncio.Lock()
@@ -31,9 +36,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"]
+        + ([config.frontend_origin] if config.frontend_origin else []),
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Review-Code"],
     )
     app.include_router(router)
 

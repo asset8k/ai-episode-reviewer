@@ -1,6 +1,8 @@
 """Stream uploads to a disposable file, then review sampled frames and optional dialogue."""
 
 import asyncio
+import os
+from hmac import compare_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -31,6 +33,14 @@ async def analyze(request: Request) -> ReviewResult:
         raise HTTPException(
             503, "Set OPENAI_API_KEY in the backend .env and restart the server."
         )
+    code = api.settings.review_access_code
+    if not code and (os.getenv("FASTAPICLOUD_DEPLOYMENT_ID") or api.settings.frontend_origin):
+        raise HTTPException(503, "A reviewer access code must be configured on the server.")
+    if code and not compare_digest(
+        request.headers.get("x-review-code", "").encode(),
+        code.get_secret_value().encode(),
+    ):
+        raise HTTPException(401, "Enter the reviewer access code from your invitation.")
     if request.headers.get("content-type") != "application/octet-stream":
         raise HTTPException(415, "Send a raw video file.")
     lock: asyncio.Lock = request.app.state.review_lock
