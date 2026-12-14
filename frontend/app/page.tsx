@@ -36,7 +36,6 @@ type Result = {
   transcript_segments: number;
 };
 const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const hostedReview = api.startsWith("https://");
 const audioPrerollSeconds = 0.45;
 const categories: Record<string, string> = {
   character_consistency: "Character consistency",
@@ -67,7 +66,6 @@ export default function Home() {
   const [ready, setReady] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState("");
-  const [accessCode, setAccessCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
@@ -120,10 +118,7 @@ export default function Home() {
       const res = await fetch(api + "/review", {
         method: "POST",
         body: clip.file,
-        headers: {
-          "Content-Type": "application/octet-stream",
-          ...(accessCode.trim() ? { "X-Review-Code": accessCode.trim() } : {}),
-        },
+        headers: { "Content-Type": "application/octet-stream" },
         signal: AbortSignal.timeout(600000),
       });
       const data = await res.json();
@@ -359,34 +354,12 @@ export default function Home() {
                         ? "You can keep watching while the review runs."
                         : result
                           ? "No findings in the material reviewed."
-                          : hostedReview && !accessCode.trim()
-                            ? "Enter the reviewer code below to start."
-                            : "Start a review to see timecoded notes here."}
+                          : "Start a review to see timecoded notes here."}
                     </p>
                   </div>
                 )}
               </div>
               <div className="actions">
-                {hostedReview && (
-                  <div className="review-access">
-                    <label htmlFor="review-access-code">Reviewer access code</label>
-                    <input
-                      id="review-access-code"
-                      type="password"
-                      placeholder="Paste your access code"
-                      aria-describedby="review-access-hint"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={accessCode}
-                      onChange={(event) => setAccessCode(event.target.value)}
-                      disabled={busy}
-                      required
-                    />
-                    <p id="review-access-hint">
-                      Use the code from your submission email to unlock Start review.
-                    </p>
-                  </div>
-                )}
                 {result && (
                   <div className="metrics">
                     <Clock3 size={15} />
@@ -397,7 +370,7 @@ export default function Home() {
                 <button
                   className="primary"
                   onClick={review}
-                  disabled={!ready || busy || (hostedReview && !accessCode.trim())}
+                  disabled={!ready || busy}
                 >
                   {result ? <RefreshCw size={18} /> : <Sparkles size={18} />}
                   {busy

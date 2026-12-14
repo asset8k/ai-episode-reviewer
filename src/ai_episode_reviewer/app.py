@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections import deque
 from contextlib import asynccontextmanager
 
 import httpx
@@ -30,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10)) as http:
             app.state.providers = Providers(config, http)
             app.state.review_lock = asyncio.Lock()
+            app.state.review_starts = deque()
             yield
 
     app = FastAPI(title="AI Episode Reviewer", version="0.1.0", lifespan=lifespan)
@@ -39,7 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"]
         + ([config.frontend_origin] if config.frontend_origin else []),
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "X-Review-Code"],
+        allow_headers=["Content-Type"],
     )
     app.include_router(router)
 

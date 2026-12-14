@@ -181,14 +181,14 @@ def test_two_minute_budget_scenario():
     assert usage.estimated_usd == Decimal("0.079028")
 
 
-def test_hosted_review_requires_access_code():
-    async def check(code, candidate, expected):
-        from pydantic import SecretStr
+def test_hosted_review_accepts_no_code_and_limits_paid_starts():
+    from time import perf_counter
 
+    from ai_episode_reviewer.review import PUBLIC_DAILY_REVIEW_LIMIT
+
+    async def check():
         cfg = config()
         cfg.frontend_origin = "https://review.example.com"
-        if code is not None:
-            cfg.review_access_code = SecretStr(code)
         app = create_app(cfg)
         async with (
             app.router.lifespan_context(app),
@@ -196,9 +196,12 @@ def test_hosted_review_requires_access_code():
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client,
         ):
-            response = await client.post("/review", headers={"X-Review-Code": candidate})
-            assert response.status_code == expected
+            headers = {"Content-Type": "application/octet-stream"}
+            response = await client.post("/review", content=b"invalid", headers=headers)
+            assert response.status_code == 422
+            assert not app.state.review_starts
+            app.state.review_starts.extend([perf_counter()] * PUBLIC_DAILY_REVIEW_LIMIT)
+            response = await client.post("/review", content=b"invalid", headers=headers)
+            assert response.status_code == 429
 
-    asyncio.run(check(None, "", 503))
-    asyncio.run(check("test-only-code", "wrong", 401))
-    asyncio.run(check("test-only-code", "test-only-code", 415))
+    asyncio.run(check())
