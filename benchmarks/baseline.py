@@ -26,12 +26,17 @@ async def run(
     *,
     classic: bool = False,
     split: Split = "dev",
+    all_cuts: bool = False,
 ):
     if not MANIFEST.exists():
         raise ValueError("Missing private split manifest")
-    videos = [c.video for c in load().values() if c.primary and c.split == split]
+    videos = [
+        c.video
+        for c in load().values()
+        if c.split == split and (c.primary or (all_cuts and c.notes))
+    ]
     if not videos:
-        raise ValueError(f"No primary videos labeled {split}")
+        raise ValueError(f"No annotated videos labeled {split}")
     if live and output.exists():
         rows = json.loads(output.read_text())
     else:
@@ -100,7 +105,7 @@ if __name__ == "__main__":
         "--split",
         choices=["dev", "holdout"],
         default="dev",
-        help="Review only the primary cuts of this split",
+        help="Select the split to review (primary cuts by default)",
     )
     parser.add_argument(
         "--live",
@@ -115,12 +120,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare with the previous consolidation and verification pipeline",
     )
+    parser.add_argument(
+        "--all-cuts",
+        action="store_true",
+        help="Include every annotated version within the selected split",
+    )
     args = parser.parse_args()
     if args.classic and not args.narrative:
         parser.error("--classic requires --narrative")
     name = "episode-review.json" if args.narrative else "luna-baseline.json"
     if args.classic:
         name = "classic-review.json"
+    if args.all_cuts:
+        name = "all-" + name
     if args.split == "holdout":
         name = "holdout-" + name
     asyncio.run(
@@ -130,5 +142,6 @@ if __name__ == "__main__":
             args.narrative,
             classic=args.classic,
             split=args.split,
+            all_cuts=args.all_cuts,
         )
     )

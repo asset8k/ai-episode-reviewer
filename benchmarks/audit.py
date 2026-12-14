@@ -65,7 +65,12 @@ def metrics(grades: list[Judgment], references: int) -> dict:
 
 
 def audit(
-    cuts: dict[str, Cut], runs: list[Run], labels: list[Audit], split: Split
+    cuts: dict[str, Cut],
+    runs: list[Run],
+    labels: list[Audit],
+    split: Split,
+    *,
+    all_cuts: bool = False,
 ) -> dict:
     by_video = {row.video: row for row in labels}
     if len(by_video) != len(labels) or set(by_video) != {r.video for r in runs}:
@@ -94,7 +99,7 @@ def audit(
         # scorer does not know whether a partial match suggests a usable edit.
         decisions = [g.reference or "incorrect" for g in grades]
         matched.append(run.model_copy(update={"decisions": decisions}))
-    validated = benchmark(cuts, matched, split)
+    validated = benchmark(cuts, matched, split, all_cuts)
     for record in validated["cuts"]:
         by_cut[record["video"]]["unmatched_references"] = record["missed"]
     n = validated["summary"]["references"]
@@ -112,16 +117,19 @@ def main():
     parser.add_argument("predictions", type=Path)
     parser.add_argument("labels", type=Path, nargs="?")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
+    parser.add_argument(
+        "--all-cuts", action="store_true", help="Include annotated alternate cuts"
+    )
     args = parser.parse_args()
     try:
         cuts = load()
         runs = TypeAdapter(list[Run]).validate_json(args.predictions.read_bytes())
         if args.labels:
             labels = TypeAdapter(list[Audit]).validate_json(args.labels.read_bytes())
-            result = audit(cuts, runs, labels, args.split)
+            result = audit(cuts, runs, labels, args.split, all_cuts=args.all_cuts)
         else:
             # Supply an ungraded template in prediction order for a new assessment.
-            benchmark(cuts, runs, args.split)
+            benchmark(cuts, runs, args.split, args.all_cuts)
             result = [
                 {
                     "video": run.video,

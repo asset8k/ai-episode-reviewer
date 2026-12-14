@@ -9,11 +9,14 @@ def test_benchmark_split_is_explicit_and_separate(monkeypatch, tmp_path):
     manifest.write_text("{}")
     monkeypatch.setattr(baseline, "MANIFEST", manifest)
     cuts = {
-        name: SimpleNamespace(video=name, split=split, primary=primary)
+        name: SimpleNamespace(
+            video=name, split=split, primary=primary, notes=[] if name == "d" else [1]
+        )
         for name, split, primary in [
             ("a", "dev", True),
             ("b", "holdout", True),
             ("c", "holdout", False),
+            ("d", "holdout", False),
         ]
     }
     monkeypatch.setattr(baseline, "load", lambda: cuts)
@@ -26,3 +29,5 @@ def test_benchmark_split_is_explicit_and_separate(monkeypatch, tmp_path):
     assert calls == ["a"]
     asyncio.run(baseline.run(output, False, split="holdout"))
     assert calls == ["a", "b"] and not output.exists()
+    asyncio.run(baseline.run(output, False, split="holdout", all_cuts=True))
+    assert calls == ["a", "b", "b", "c"] and not output.exists()
