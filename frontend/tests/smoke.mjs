@@ -10,10 +10,13 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   let requests = 0;
-  await page.route("**/review", async (route) => {
+  await page.route("**/review/jobs", async (route) => {
     requests++;
+    await route.fulfill({ status: 202, json: { job_id: "test-review" } });
+  });
+  await page.route("**/review/jobs/test-review", async (route) => {
     await route.fulfill({
-      json: {
+      json: { status: "complete", result: {
         priority_indices: [2],
         evidence_seconds: [[], [], [0.8, 2.2], [], []],
         disputed_indices: [3],
@@ -54,7 +57,7 @@ try {
         warnings: ["Dialogue coverage is incomplete."],
         transcript_segments: 2,
         cost_usd: 0.004,
-      },
+      } },
     });
   });
   await page.goto("http://127.0.0.1:3000");
