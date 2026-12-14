@@ -115,27 +115,43 @@ export default function Home() {
     setActive(-1);
     setResult(null);
     try {
-      const res = await fetch(api + "/review", {
+      const res = await fetch(api + "/review/jobs", {
         method: "POST",
         body: clip.file,
         headers: { "Content-Type": "application/octet-stream" },
-        signal: AbortSignal.timeout(600000),
+        signal: AbortSignal.timeout(180000),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data?.job_id !== "string") {
         setError(
-          typeof data.detail === "string"
-            ? data.detail
-            : "Review failed. Try again.",
+          typeof data?.detail === "string" ? data.detail
+            : res.status === 413 ? "The upload is too large for the hosted demo. Try a smaller MP4."
+            : `Upload failed (HTTP ${res.status}). Try a smaller MP4 or try again shortly.`,
         );
         return;
       }
-      setShowAll(true);
-      setResult(data);
+      const stopAt = Date.now() + 12 * 60 * 1000;
+      while (Date.now() < stopAt) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const status = await fetch(api + "/review/jobs/" + encodeURIComponent(data.job_id), {
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        }).catch(() => null);
+        if (!status?.ok) continue;
+        const job = await status.json().catch(() => null);
+        if (job?.status === "complete") {
+          setShowAll(true);
+          setResult(job.result);
+          return;
+        }
+        if (job?.status === "failed") {
+          setError(job.detail || "The backend could not complete the review.");
+          return;
+        }
+      }
+      setError("No result returned within 12 minutes. The backend may have restarted.");
     } catch {
-      setError(
-        "Review interrupted. Check that the API is running and try again.",
-      );
+      setError("The upload connection was interrupted. Try again with a smaller MP4.");
     } finally {
       setBusy(false);
     }

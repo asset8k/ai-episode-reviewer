@@ -62,7 +62,7 @@ Longer or unusually sparse or dense cuts use a simpler consolidation and verific
 
 ## Configuration and data handling
 
-- The browser posts the raw file directly to FastAPI at `POST /review`. Set `NEXT_PUBLIC_API_URL` in the frontend to change the default `http://127.0.0.1:8000`. Local CORS allows localhost and 127.0.0.1 on port 3000.
+- The browser posts the raw file directly to FastAPI at `POST /review/jobs`, then polls for a result. Job results live in memory for 30 minutes and are lost on backend restart. Set `NEXT_PUBLIC_API_URL` in the frontend to change the default `http://127.0.0.1:8000`. Local CORS allows localhost and 127.0.0.1 on port 3000.
 - The backend removes the temporary upload and extracted files before sending sampled images, derived text and enabled audio excerpts to OpenAI. The app has no database. Only upload footage you can share with that provider.
 - Set `TRANSCRIPTION_ENABLED=false` to exclude audio from provider requests. Set `AUDIO_REVIEW_ENABLED=false` to keep transcription and skip the listening pass. Restart the backend after changing settings.
 - The server estimates a $0.20 review budget using configured rates, reported tokens and transcribed audio duration. It reserves for pending calls and full output allowances. This is an application estimate, not a provider billing guarantee. Hosting is excluded. See [usage.py](src/ai_episode_reviewer/usage.py).

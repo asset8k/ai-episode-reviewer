@@ -205,3 +205,41 @@ def test_hosted_review_accepts_no_code_and_limits_paid_starts():
             assert response.status_code == 429
 
     asyncio.run(check())
+
+
+def test_background_review_returns_before_analysis(monkeypatch):
+    from ai_episode_reviewer import review as route
+
+    async def check():
+        release = asyncio.Event()
+
+        async def process(state, staging, hosted, start):
+            assert (route.Path(staging.name) / "upload.mp4").read_bytes() == b"test"
+            await release.wait()
+            return {"issues": [{"timestamp": 1.5}]}
+
+        monkeypatch.setattr(route, "_process", process)
+        app = create_app(config())
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            response = await client.post(
+                "/review/jobs",
+                content=b"test",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert response.status_code == 202
+            job_url = "/review/jobs/" + response.json()["job_id"]
+            assert (await client.get(job_url)).json() == {"status": "running"}
+            release.set()
+            await asyncio.gather(*tuple(app.state.review_tasks))
+            assert (await client.get(job_url)).json() == {
+                "status": "complete",
+                "result": {"issues": [{"timestamp": 1.5}]},
+            }
+            assert not app.state.review_lock.locked()
+
+    asyncio.run(check())

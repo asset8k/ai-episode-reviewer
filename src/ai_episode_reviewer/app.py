@@ -33,7 +33,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.providers = Providers(config, http)
             app.state.review_lock = asyncio.Lock()
             app.state.review_starts = deque()
-            yield
+            app.state.review_jobs = {}
+            app.state.review_tasks = set()
+            try:
+                yield
+            finally:
+                tasks = tuple(app.state.review_tasks)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     app = FastAPI(title="AI Episode Reviewer", version="0.1.0", lifespan=lifespan)
 
