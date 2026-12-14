@@ -64,6 +64,10 @@ async def analyze(request: Request) -> ReviewResult:
                 502,
                 "OpenAI could not complete the review. Check API access and try again.",
             ) from exc
+        if usage.uncertain:
+            review.warnings.append(
+                "Some requests returned no usage data. The cost estimate excludes those requests."
+            )
         return ReviewResult(
             **review.model_dump(),
             model=" + ".join(

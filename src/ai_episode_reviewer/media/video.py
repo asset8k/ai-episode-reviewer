@@ -8,7 +8,7 @@ import numpy as np
 from scenedetect import FrameTimecode
 from scenedetect.detectors import AdaptiveDetector
 
-from .models import Keyframe, Shot
+from .models import Burst, Keyframe, Shot
 from .motion import Motion
 
 
@@ -17,6 +17,60 @@ class Sample:
     time: float
     frame: av.VideoFrame
     gray: np.ndarray
+    thumbnail: np.ndarray
+
+
+class Transients:
+    """Find a local appearance change followed by an immediate reversal.
+
+    Work at the native frame cadence. A cut resets the queue. Only small
+    thumbnails are retained, never references to additional full-size frames.
+    """
+
+    def __init__(self):
+        self.recent = deque(maxlen=5)
+        self.best = ()
+        self.strength = 0.0
+
+    def add(self, timestamp: float, gray: np.ndarray, thumbnail: np.ndarray):
+        self.recent.append(
+            (
+                timestamp,
+                cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA),
+                thumbnail,
+            )
+        )
+        if len(self.recent) < 5:
+            return
+        a, b, c = (self.recent[i][1] for i in (0, 2, 4))
+        # Discount persistent changes and scene-wide exposure shifts. A high
+        # score is a reason to look closer, never a diagnosis of an artifact.
+        excursion = cv2.subtract(
+            cv2.min(cv2.absdiff(a, b), cv2.absdiff(b, c)), cv2.absdiff(a, c)
+        )
+        regions = cv2.blur(excursion, (8, 8))
+        score = float(regions.max()) - cv2.mean(regions)[0]
+        if score > max(18, self.strength):
+            self.best = tuple(self.recent)
+            self.strength = score
+
+    def finish(self, folder: Path, index: int, rotation: int) -> Burst | None:
+        if not self.best:
+            return None
+        frames = [np.rot90(img, round(rotation / 90)) for _, _, img in self.best]
+        strip = np.hstack(frames)
+        if strip.shape[1] > 960:
+            strip = cv2.resize(
+                strip,
+                (960, max(1, round(strip.shape[0] * 960 / strip.shape[1]))),
+                interpolation=cv2.INTER_AREA,
+            )
+        path = folder / f"burst-{index:04d}.jpg"
+        if not cv2.imwrite(str(path), strip, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+            return None
+        return Burst(
+            times=[t for t, _, _ in self.best], strength=self.strength, path=path
+        )
 
 
 def resize(frame: av.VideoFrame, edge: int) -> np.ndarray:
@@ -47,8 +101,10 @@ class ShotBuilder:
         self.luma = self.diff = 0.0
         self.count = 0
         self.motion = Motion()
+        self.transients = Transients()
 
     def add(self, sample: Sample):
+        self.transients.add(sample.time, sample.gray, sample.thumbnail)
         if not self.samples or sample.time - self.samples[-1][0] >= 0.20:
             self.motion.update(sample.time, sample.gray)
             self.samples.append((sample.time, encode(sample)))
@@ -92,6 +148,7 @@ class ShotBuilder:
             middle=save(mid),
             last=save(len(self.samples) - 1),
             sequence=[save(i) for i in sorted(indices)],
+            burst=self.transients.finish(folder, index, self.last.frame.rotation),
             still_seconds=self.motion.longest,
             peak_residual_speed=self.motion.peak,
             peak_motion_time=self.motion.peak_time,
@@ -126,7 +183,7 @@ def scan(container, folder: Path, fps: float, max_seconds: float):
         previous = timestamp
         small = resize(frame, 240)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        pending.append(Sample(timestamp, frame, gray))
+        pending.append(Sample(timestamp, frame, gray, small))
         cuts = detector.process_frame(FrameTimecode(count, fps=fps), small)
         count += 1
         # AdaptiveDetector emits a cut two frames after the first frame of the new shot.

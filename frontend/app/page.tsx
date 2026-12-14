@@ -36,6 +36,7 @@ type Result = {
   transcript_segments: number;
 };
 const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const audioPrerollSeconds = 0.45;
 const categories: Record<string, string> = {
   character_consistency: "Character consistency",
   continuity: "Continuity",
@@ -140,11 +141,11 @@ export default function Home() {
     }
   }
 
-  function seek(timestamp: number, i: number) {
+  function seek(timestamp: number, i: number, preroll = 0) {
     const video = player.current;
     if (!video) return;
     video.pause();
-    video.currentTime = timestamp;
+    video.currentTime = Math.max(0, timestamp - preroll);
     setActive(i);
     setSelectedTime(timestamp);
     if (window.innerWidth < 760) video.scrollIntoView({ block: "center" });
@@ -286,7 +287,13 @@ export default function Home() {
                         <button
                           className="finding"
                           aria-pressed={active === i}
-                          onClick={() => seek(issue.timestamp, i)}
+                          onClick={() =>
+                            seek(
+                              issue.timestamp,
+                              i,
+                              issue.category === "audio" ? audioPrerollSeconds : 0,
+                            )
+                          }
                         >
                           <span className="row">
                             <time>{timecode(issue.timestamp)}</time>

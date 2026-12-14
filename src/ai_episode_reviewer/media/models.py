@@ -10,11 +10,18 @@ class Keyframe(Schema):
     path: Path
 
 
+class Burst(Schema):
+    times: list[float]
+    strength: float
+    path: Path
+
+
 class Shot(Clip):
     first: Keyframe
     middle: Keyframe
     last: Keyframe
     sequence: list[Keyframe] = Field(default_factory=list)
+    burst: Burst | None = None
     # Normalized mean luma and mean absolute frame difference within the shot.
     brightness: float
     motion: float

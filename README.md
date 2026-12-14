@@ -28,7 +28,7 @@ npm ci
 npm run dev
 ```
 
-Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for reviewing sampled frames and processing audio when enabled. Click any finding to pause the video at its timestamp. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
+Visit [the local reviewer](http://localhost:3000). Select a video for local playback. **Start review** sends the file directly to FastAPI and incurs OpenAI charges for reviewing sampled frames and processing audio when enabled. Click a visual finding to pause at its timestamp. Audio findings include up to 0.45 seconds of lead-in when seeking. Refreshing clears the review. The local API allows one review at a time per process and has no public authentication.
 
 For a production build check run `npm run build`. With the API and UI running, `node tests/smoke.mjs /absolute/path/to/clip.mp4` runs a Chrome test with mocked review results. Use a playable H.264 video longer than three seconds. The test writes screenshots to the ignored `tmp/ui` directory.
 
@@ -75,13 +75,14 @@ The audit checks that the run and references still match the template, enforces 
 
 The setup command installs [YuNet and SFace](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models), [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker) and [Silero VAD](https://github.com/snakers4/silero-vad). Downloads are pinned and verified with SHA-256. The default destination is the ignored `.models/` directory. Set the environment variable `REVIEW_MODEL_DIR` to use another directory. For deployment, install at build time. No weights are fetched during requests. The base installation without `--extra analysis` runs without MediaPipe and Silero. Use uv to retain a single headless OpenCV installation.
 
-The reviewer selects up to 180 timeline images, prioritizing shot midpoints and then adjacent pairs around changes in brightness and motion. Optical flow measures movement after subtracting overall translation. SSIM suggests recurring compositions. YuNet estimates face size and SFace suggests earlier single-face views. Face vectors stay local to the current review.
+The reviewer selects up to 180 timeline images, prioritizing shot midpoints and then adjacent pairs around changes in brightness and motion. Optical flow measures movement after subtracting overall translation. SSIM suggests recurring compositions and marks consecutive similar views with their combined duration. YuNet estimates face size and SFace suggests earlier single-face views. Face vectors stay local to the current review.
 
 For cuts with at least five selected shots, the reviewer can also build extra images from the source frames.
 
 - A chronological grid of up to six samples per shot shows the beginning, middle, end and moments near peak motion. The staging pass sees the grid. The pacing pass uses one image per shot so the extra frames do not look like edits.
+- A rolling buffer of five consecutive thumbnails looks for localized changes that immediately reverse. The buffer resets at each cut and discounts changes in overall brightness. Up to eight of these strips can reach the visual reviewer. A confirmed defect links to the center frame and keeps all five timestamps for comparison.
 - A separate CPU process measures changes in brows, smile and jaw movement on selected single-face shots. The story pass gets numerical ranges, which cannot establish an emotion. A failed worker leaves the rest of the review available.
-- The reviewer can compare up to nine face and wardrobe pairs, six close facial pairs and five scene or prop pairs. It also keeps up to eight detailed views of possible text or props, selected by edge density. The comparisons are suggestions for the visual models. Similarity alone cannot identify a defect.
+- The reviewer can compare up to seven face and wardrobe pairs, eight close facial pairs and five scene or prop pairs. Relative contrast on aligned faces and localized image changes help select regions to inspect. It also keeps up to eight detailed views of text or props, with space for up to four possible captions. These measurements guide inspection. Only the reviewer can diagnose a defect.
 
 Run `uv run python -m benchmarks.vision` with the private split manifest to measure development cuts without API calls. The process peak includes all cuts so far. The one-request baseline below remains separate for comparison.
 
@@ -91,13 +92,16 @@ FastAPI removes the temporary upload and extracted files before making provider 
 
 ### Review pipeline
 
-For cuts up to three minutes with 5–120 selected shots, the reviewer works in three stages.
+For cuts up to three minutes with 5–120 selected shots, the reviewer works in four stages.
 
-1. **Propose edits.** GPT-6 Luna builds an episode summary. Independent reviews examine story, shot composition, rhythm, continuity, rendering and the frames on either side of cuts. Additional passes inspect camera ownership, character introductions, acting, effects and close comparisons. Each proposed visual edit must point to a sampled frame.
-2. **Check the evidence.** A lead editor sees the original proposals, dialogue, shot sequence, selected motion samples, detailed inserts and comparison crops. Adjacent windows share context and each shot has one owner. The reviewer reserves enough estimated budget for Luna to cover all windows before upgrading individual windows to GPT-6.1 Terra. An additional whole-cut check can recover missed connections or remove contradictions. Optional playback checks revisit missed beats in shorter sequences. The last check uses Terra only when enough budget remains.
-3. **Prepare the list.** The backend validates shot IDs, joins evidence to real timestamps, rejects inconsistent duration claims and limits speculative edits. Physical changes need an earlier view and an independent continuity or appearance proposal on the target shot. A separate local check can suggest trimming up to three low-motion holds of at least three seconds between transcript intervals. These suggestions are sensitive to transcription gaps and deliberate dramatic pauses.
+1. **Propose edits.** GPT-6 Luna builds a summary from up to 30 evenly spaced shot midpoints. Independent readers examine direction, pacing, continuity, rendering, viewpoint and the frames around cuts. Each visual suggestion must point to a real sample.
+2. **Review sequences.** A lead editor checks each sequence against the footage, motion samples, detailed inserts and timed dialogue. Each shot belongs to one sequence, with neighboring shots shown for context. Luna also reviews the whole cut and shorter sections for omissions and contradictions. These extra opinions cannot publish or remove findings on their own.
+3. **Verify the main review.** GPT-6.1 Terra checks windows of up to 20 shots, starting with the opening and ending. Each window includes the earlier views needed to judge its candidates. Terra can reject, keep or rewrite a note and recover overlooked issues even when the first editor found none. If a final check fails or cannot fit the budget, the earlier lead review survives for that section and the response includes a warning.
+4. **Check for omissions when budget allows.** Terra reads the story and performances without seeing earlier suggestions. A separate visual pass examines paired crops and five-frame strips. Terra checks the proposals in sequences of up to 14 shots with adjacent views and dialogue. It can also add a missed fix supported by a second shot. An optional pass checks short reactions, viewpoint and text readability on a phone. If funds remain, Terra revisits up to two continuous sequences with rapid reactions or unclear viewpoints. Local timing checks can flag quick cuts from a single face to a group during dialogue and short, fast-moving inserts that the pacing reader found obscured. These suggestions include source frames and can misread intentional edits. New findings go into All. The main review and its Priority selections are preserved.
 
-With the analysis extra installed, Silero helps select speech locally. On short cuts, the reviewer also transcribes non-silent windows with low speech confidence. One GPT-6.3 Astra request can check up to 38 transcribed excerpts totaling at most 104 seconds, including the edges of exchanges. Speech density, level, pitch and pauses guide selection. The listening pass requires at least two transcript intervals and sufficient budget. Only this pass can publish an audio finding. It estimates where the phrase starts and leaves a short lead-in for playback. Music, sampling and transcription errors can hide delivery issues. The app does not check lip sync.
+The backend checks IDs, support frames and duration claims before mapping findings to timestamps. Physical changes require an earlier view and an independent continuity or appearance nomination. Distinct fixes can share a shot. A local timing check can suggest trimming up to three low-motion holds of at least three seconds between dialogue intervals. Intentional pauses or gaps in transcription can mislead this check.
+
+With the analysis extra installed, Silero helps select speech locally. Short cuts also include non-silent windows with low speech confidence. The listener selects up to 38 transcribed intervals totaling at most 104 seconds. It restores entrances, pauses and replies from the original recording, for up to 116 seconds including context. A single GPT-6.3 Astra request assesses vocal delivery and mix with an estimated allowance of $0.052. It requires at least two transcript intervals. Only this pass can publish audio findings. Phrase offsets are approximate and a unique quoted phrase can correct an offset that clearly disagrees with the transcript. The app does not check lip sync.
 
 Cuts outside the short-review range use the earlier consolidation and frame verification pipeline. A failed optional check preserves the previous results where possible. If all primary review windows or all lead editor windows fail, the API returns an error.
 
@@ -105,11 +109,33 @@ Cuts outside the short-review range use the earlier consolidation and frame veri
 - **Priority** is a subset of the visual edits selected for impact. It can miss relevant issues. The ordering of both lists follows the timeline.
 - **Needs review** and **Unchecked** apply to the earlier verification pipeline. They indicate conflicting decisions and missing verification, respectively.
 
-### Development results
+### Benchmark candidate
 
-Three development cuts contained 64 reference notes. The same evaluator reviewed both runs against the footage using the one-to-one, ±3 second rule above. The development cuts informed the design. The evaluation was not blinded, and neither held-out episode contributed to these results.
+The hybrid keeps Phase 8.95 and restores a targeted version of Phase 8.8's playback and short-shot checks. On the three development cuts it returned 81 findings. Direct recall was 17/64 (26.6%), recall including partial matches was 20/64 (31.3%), direct precision was 17/81 (21.0%) and actionable precision was 69/81 (85.2%). Estimated API cost averaged $0.187 and peaked at $0.191.
 
-| Metric | Previous review | Current review |
+This was a staged replay of the Phase 8.95 development reviews with new playback calls and local timing checks. Identical findings kept their judgments. All four additional direct matches came from one cut. Phase 8.8 had higher inclusive recall and direct precision. These unblinded results informed selection and do not establish performance on unseen episodes.
+
+### Paired development check
+
+Three development cuts contained 64 reference notes. Both versions shared the same initial model responses, transcripts and judgments for identical findings. The new checks ran in stages using the remaining budget. Each finding was checked against the footage using the one-to-one, ±3 second rule above. The evaluation was unblinded and the cuts informed development. Neither held-out episode contributed to these results.
+
+| Metric across all findings | Phase 8.9 | Phase 8.95 |
+| --- | ---: | ---: |
+| Findings returned | 59 | 76 |
+| Direct recall | 10/64 (15.6%) | 13/64 (20.3%) |
+| Recall with useful partial matches | 11/64 (17.2%) | 16/64 (25.0%) |
+| Direct reference precision | 10/59 (16.9%) | 13/76 (17.1%) |
+| Actionable precision including useful extra edits | 51/59 (86.4%) | 64/76 (84.2%) |
+| Unsupported or duplicate findings | 8 | 12 |
+| Mean estimated API cost | $0.145 | $0.182 |
+
+The additional checks found three more direct matches across two cuts, two partial matches and eight other useful edits. They also added four unsupported findings. The paired images and five-frame strips yielded no confirmed defects on these cuts. The mobile check fit the budget on one cut. The highest estimated cost was $0.190 per review. Discarded experiments reduced the budget available during testing and are excluded from the table. A fresh run may fit different checks.
+
+### Historical development results
+
+An earlier run on the same cuts achieved higher direct recall and direct precision than the paired check above. It used different initial model responses and review logic. The paired check measures the effect of the additional checks on Phase 8.9 only.
+
+| Metric | Earlier review | Phase 8.8 |
 | --- | ---: | ---: |
 | Findings returned | 162 | 68 |
 | Direct recall | 12/64 (18.8%) | 16/64 (25.0%) |
@@ -120,11 +146,13 @@ Three development cuts contained 64 reference notes. The same evaluator reviewed
 | Mean estimated API cost | $0.106 | $0.153 |
 | Mean measured stage time | 100 s | 156 s |
 
-The current review caught four more reference issues directly and returned four fewer useful edits overall. All four net direct gains came from one cut. The other two had unchanged direct counts. Voice delivery, subtle appearance changes and continuity across episodes remain difficult. The final list was assembled by replaying saved model responses through the production checks. Times sum the measured stages, excluding repeated preprocessing for replay. Costs exclude discarded experiments and hosting.
+Phase 8.8 caught four more reference issues directly and returned four fewer useful edits overall. All four net direct gains came from one cut. The other two had unchanged direct counts. Voice delivery, subtle appearance changes and continuity across episodes remain difficult. The final list was assembled by replaying saved model responses through the production checks. Times sum the measured stages, excluding repeated preprocessing for replay. Costs exclude discarded experiments and hosting.
 
 ### Reproducing a review
 
 Run `uv run --extra analysis python -m benchmarks.baseline --narrative` to prepare development cuts offline. Adding `--live` incurs OpenAI charges and saves results in `benchmarks/private/episode-review.json`. The run includes chronological findings, zero-based priority and disputed indices, and frame timestamps in the same order as the findings. Completed cuts are skipped on restart. Move previous results to another private filename before changing configurations. Add `--classic` with `--narrative` to compare the previous review architecture under the current model and cost settings. It uses a separate `classic-review.json` file.
+
+For a separate holdout run, add `--split holdout` to the narrative command. This writes live results to `benchmarks/private/holdout-episode-review.json`. The default is an offline dry run. Use the same split flag for scoring, judgment templates and audits.
 
 With a frozen pre-verification run at `benchmarks/private/specialists.json`, run `uv run python -m benchmarks.verify` to check the development split and sampled timestamps offline. Adding `--live` replays only the verification requests and writes `benchmarks/private/verified.json`. Costs and times combine the saved run with its verification pass, excluding repeated preprocessing.
 
@@ -150,4 +178,4 @@ Adding `--live` sends those images to OpenAI GPT-6 Luna at low detail and incurs
 
 ## Estimating review cost
 
-The reviewer estimates cost from reported input and output tokens and successfully transcribed audio duration. Images can be billed multiple times across passes. The default review targets $0.18 per short episode. It routes some checks to Luna when Terra would leave too little for verification and can skip optional passes. The configured rates live in `src/ai_episode_reviewer/usage.py`. Compare them with [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before estimating deployment costs. Reported costs exclude hosting. Actual charges can vary with duration, shot count, output and incomplete requests. There is no hard billing cap.
+The reviewer estimates cost from reported input and output tokens and successfully transcribed audio duration. Images can be billed multiple times across passes. The per-review estimate is limited to $0.20, including $0.002 of headroom. Before sending a request the backend reserves a padded input estimate and the full output allowance. Pending calls and calls with unconfirmed usage reduce the remaining budget. The API returns only confirmed usage in `cost_usd`. The reviewer protects funds for verification, runs up to two final checks at a time and recalculates what it can afford after each batch. The configured rates live in `src/ai_episode_reviewer/usage.py`. Compare them with [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before estimating deployment costs. Reported costs exclude hosting. Actual charges can vary with duration, shot count, output and incomplete requests. There is no hard billing cap.

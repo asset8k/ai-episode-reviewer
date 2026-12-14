@@ -14,9 +14,21 @@ def describe(shot: Shot, obs: Observation) -> str:
     facts = [f"shot {shot.start:.2f}-{shot.end:.2f}s"]
     if obs.framing != "unknown":
         facts.append(f"{obs.framing} framing, {obs.faces} visible face(s)")
+    if obs.face_near_edge:
+        facts.append("face near side edge")
+    if obs.distant_run >= 2:
+        facts.append(f"{obs.distant_run} shots without a large detected face")
+    if obs.possible_title:
+        facts.append("possible title or caption")
     if obs.previous_similar_face is not None:
         facts.append(f"compare face with {obs.previous_similar_face:.2f}s")
-    if obs.previous_similar_view is not None:
+    if obs.detail_reference is not None:
+        facts.append(f"{obs.detail_focus} with {obs.detail_reference:.2f}s")
+    if obs.similar_run_seconds is not None:
+        facts.append(
+            f"similar to preceding view, {obs.similar_run_seconds:.2f}s combined"
+        )
+    elif obs.previous_similar_view is not None:
         facts.append(f"similar view at {obs.previous_similar_view:.2f}s")
     if obs.repeated_framing >= 3:
         facts.append(f"{obs.repeated_framing} similar shot sizes in succession")

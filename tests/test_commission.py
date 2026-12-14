@@ -126,7 +126,7 @@ def test_pipeline_keeps_early_hypotheses_and_only_publishes_reviewed_edits():
     )
     review = asyncio.run(analyze_episode(api, video, Usage()))
     assert [i.description for i in review.issues] == ["Hold this shot."]
-    assert review.priority_indices == [0] and review.evidence_seconds == [[2.5]]
+    assert review.priority_indices == [] and review.evidence_seconds == [[2.5]]
     assert review.warnings == ["Visual review only. No transcript available."]
     assert seen.count("CrossCheck") == 2
 
@@ -164,7 +164,7 @@ def test_preserves_previous_notes_on_cross_window_drop_or_error():
 def test_verification_routes_to_cheaper_model_and_fails_closed():
     video = episode()
     usage = Usage()
-    usage.tokens(TERRA, 178000, 0)
+    usage.tokens(TERRA, 196000, 0)
     api = SimpleNamespace(openai=AsyncMock(side_effect=ProviderError()))
     with pytest.raises(ProviderError, match="verification unavailable"):
         asyncio.run(panel.commission(api, video, draft(), usage))
@@ -196,7 +196,7 @@ def test_optional_check_invalid_note_ids_and_budget_protect_original():
     )
     assert notes.warnings
     usage = Usage()
-    usage.tokens(TERRA, 169000, 0)
+    usage.tokens(TERRA, 195000, 0)
     assert (
         asyncio.run(panel.proofread(api, video, notes, video.frames, original, usage))
         == original
@@ -277,3 +277,255 @@ def test_reconciliation_cannot_replace_good_evidence_with_an_invalid_shot():
         == existing
     )
     assert notes.warnings
+
+
+def test_second_opinions_do_not_publish_or_veto_on_final_outage():
+    video, notes = episode(), draft()
+    original = edit(1, "Trim the empty hallway.")
+    original.priority = False
+    candidate = edit(2, "Replace the wide shot.")
+    candidate.critical = True
+    stages = []
+
+    async def respond(model, parts, usage, *, schema, **kwargs):
+        stages.append((model, schema["title"]))
+        if schema["title"] == "Selection":
+            return panel.Selection(edits=[original]).model_dump_json()
+        if schema["title"] == "CrossCheck":
+            assert model == LUNA
+            return panel.CrossCheck(drop=[0], edits=[candidate]).model_dump_json()
+        assert model == TERRA and schema["title"] == "Verdict"
+        assert '"challenged_note_ids": [0]' in parts[-1]["text"]
+        assert '"second_opinion_note_ids": [1]' in parts[-1]["text"]
+        raise ProviderError("No response")
+
+    review = asyncio.run(
+        panel.commission(SimpleNamespace(openai=respond), video, notes, Usage())
+    )
+    assert len(stages) == 4 and review.warnings
+    assert [n.description for n in review.issues] == [original.note]
+    assert not review.priority_indices
+
+
+def test_empty_lead_can_recover_missing_beat_with_real_neighbors():
+    from ai_episode_reviewer.pacing import Timing
+
+    video, notes = episode(), draft()
+    video.timing = [Timing(i * 2, i * 2 + 2, 0.02, 0.5) for i in range(6)]
+    notes.items = [("Clarity", proposal(1.5, "An unrelated suggestion."))]
+    new = edit(
+        4,
+        "Show who is holding the camera before switching to its feed.",
+        support=[3, 5],
+    )
+    new.priority = False
+    assert not panel.supported_edits(video, notes, video.frames, [new])
+    api = SimpleNamespace(
+        openai=AsyncMock(
+            return_value=panel.Verdict(keep=[], edits=[new]).model_dump_json()
+        )
+    )
+    result = asyncio.run(panel.proofread(api, video, notes, video.frames, [], Usage()))
+    review = panel.assemble(video, notes, video.frames, result)
+    assert [n.description for n in review.issues] == [new.note]
+    assert review.evidence_seconds == [[3.5, 4.5, 5.5]]
+    assert "_confirmed" not in str(panel.Verdict.model_json_schema())
+
+
+def test_same_shot_keeps_independent_fixes_and_respects_a_real_rejection():
+    from ai_episode_reviewer.pacing import Timing
+
+    video, notes = episode(), draft()
+    video.timing = [Timing(i, i + 1, 0.01, 0.5) for i in range(6)]
+    notes.items = [("Rhythm", proposal(2.5, "A disputed rhythm note."))]
+    original = [edit(2, "Hold the reveal."), edit(2, "Take out the reverse.")]
+    new = edit(2, "Shift the reaction from amusement to panic.", support=[1])
+    api = SimpleNamespace(
+        openai=AsyncMock(
+            return_value=panel.Verdict(keep=[0], edits=[new]).model_dump_json()
+        )
+    )
+    result = asyncio.run(
+        panel.proofread(api, video, notes, video.frames, original, Usage())
+    )
+    assert {n.note for n in result} == {new.note, original[0].note}
+
+
+def test_final_review_gets_specific_cues_and_distant_reference_images():
+    video, notes = episode(43), draft()
+    url = video.frames[0].url
+    video.detail.comparisons = [
+        Comparison(2.5, 38.5, "facial detail", url, "check cheek texture")
+    ]
+    video.detail.inserts[38.5] = url
+    video.detail.strips[38.5] = Strip((38.1, 38.8), url, "")
+    notes.items = [
+        ("Compare", proposal(38.5, "The collar is now missing.", "continuity")),
+        ("Listening", proposal(38.5, "Vocal delivery only.", "audio")),
+    ]
+    notes.items.extend(("Story", proposal(38.5, f"other {i}")) for i in range(6))
+    w = panel.proof_windows(video, notes, video.frames, [edit(38, support=[0])])[-1]
+    assert 0 in w.visible and 2 in w.visible and 7 not in w.visible
+    text = "\n".join(p.get("text", "") for p in w.parts)
+    assert "The collar is now missing" in text and "Vocal delivery only" not in text
+    assert "check cheek texture" in text and "38.10, 38.80" in text
+    assert sum(p.get("detail") == "high" for p in w.parts) == 2
+
+
+def test_budget_skips_only_unaffordable_sections_and_retains_local_checks():
+    from ai_episode_reviewer.usage import Charge
+
+    video, notes = episode(60), draft()
+    leads = [edit(i, f"Lead at {i}.") for i in (1, 21, 41)]
+    extras = [edit(i, f"Unverified at {i}.") for i in (2, 22, 42)]
+    windows = panel.proof_windows(
+        video, notes, video.frames, leads + extras, lead_count=3
+    )
+    cost = sum(
+        panel.estimate(w.parts, TERRA, panel.PROOF_LIMIT, panel.Verdict)
+        for w in (windows[0], windows[2])
+    )
+    usage = Usage()
+    usage.charges.append(Charge("earlier", usage.remaining_usd - cost))
+    starts = []
+
+    async def respond(model, parts, usage, *, schema, max_tokens):
+        starts.append(parts[0]["text"].split("Only edit shots ")[-1].split()[0])
+        price = panel.estimate(parts, model, max_tokens, panel.Verdict)
+        with usage.reserve(price):
+            await asyncio.sleep(0)
+            usage.charges.append(Charge(model, price))
+        return panel.Verdict(keep=[], edits=[]).model_dump_json()
+
+    result = asyncio.run(
+        panel.proofread(
+            SimpleNamespace(openai=respond),
+            video,
+            notes,
+            video.frames,
+            leads + extras,
+            usage,
+            lead_count=3,
+        )
+    )
+    assert starts == ["0", "40"]
+    assert result == [leads[1]] and "1 of 3" in notes.warnings[-1]
+    assert not usage.pending and not usage.remaining_usd
+
+
+def test_reprices_after_a_small_answer_and_checks_remaining_window():
+    from ai_episode_reviewer.usage import Charge
+
+    video, notes = episode(41), draft()
+    sections = panel.proof_windows(video, notes, video.frames, [])
+    price = max(
+        panel.estimate(w.parts, TERRA, panel.PROOF_LIMIT, panel.Verdict)
+        for w in sections
+    )
+    usage = Usage()
+    usage.charges.append(Charge("earlier", usage.remaining_usd - price * 2))
+    busy = peak = calls = 0
+
+    async def respond(model, parts, usage, *, schema, max_tokens):
+        nonlocal busy, peak, calls
+        assert model == TERRA
+        with usage.reserve(panel.estimate(parts, model, max_tokens, panel.Verdict)):
+            busy += 1
+            calls += 1
+            peak = max(busy, peak)
+            await asyncio.sleep(0)
+            usage.charges.append(Charge(model, price / 3))
+            busy -= 1
+        return panel.Verdict(keep=[], edits=[]).model_dump_json()
+
+    asyncio.run(
+        panel.proofread(
+            SimpleNamespace(openai=respond), video, notes, video.frames, [], usage
+        )
+    )
+    assert calls == 3 and peak == 2 and not notes.warnings
+
+
+def test_overview_midpoints_and_board_metadata():
+    import base64
+
+    import cv2
+
+    from ai_episode_reviewer.direction import boards
+    from ai_episode_reviewer.narrative import overview_frames
+
+    video = episode(60)
+    middle = video.frames
+    video.frames = [
+        f
+        for i, shot in enumerate(middle)
+        for f in (Frame(i, shot.url, "cut boundary"), shot)
+    ]
+    overview = overview_frames(video)
+    assert len(overview) == len({i for i, f in overview}) == 30
+    assert overview[0] == (1, middle[0]) and overview[-1] == (119, middle[-1])
+    assert all(f.context != "cut boundary" for _, f in overview)
+    middle[1] = Frame(
+        1.5,
+        middle[1].url,
+        "shot 1.00-1.75s, face near side edge, possible title or caption",
+    )
+    parts = boards(middle, [], ids=[0, 1], columns=2)
+    assert "#1" in parts[1]["text"] and "possible title" in parts[1]["text"]
+    data = base64.b64decode(parts[2]["image_url"].split(",")[1])
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert max(image.shape) <= 512 and image[:23, :].max() > 180
+    assert image[28:, 255:257].mean() > 35 and image[28:, 120:126].mean() < 10
+
+
+def test_proof_limit_spreads_partial_output_allowance_across_all_windows():
+    video, notes = episode(92), draft()
+    sections = panel.proof_windows(video, notes, video.frames, [])
+    assert len(sections) == 5
+    allowance = sum(
+        panel.estimate(w.parts, TERRA, 978, panel.Verdict) for w in sections
+    )
+    assert panel.proof_limit(sections, allowance) == 978
+    assert panel.proof_limit(sections, Usage().remaining_usd) == panel.PROOF_LIMIT
+
+
+def test_wrong_window_decision_only_restores_that_windows_lead():
+    video, notes = episode(37), draft()
+    leads = [edit(0, "Tighten the entrance."), edit(36, "Tighten the exit.")]
+    additions = [edit(4, "Reframe this."), edit(29, "Another suggestion.")]
+    api = SimpleNamespace(
+        openai=AsyncMock(
+            side_effect=[
+                panel.Verdict(keep=[3], edits=[]).model_dump_json(),
+                panel.Verdict(keep=[3], edits=[]).model_dump_json(),
+            ]
+        )
+    )
+    checked = asyncio.run(
+        panel.proofread(
+            api, video, notes, video.frames, leads + additions, Usage(), lead_count=2
+        )
+    )
+    assert [n.note for n in checked] == [leads[0].note, additions[1].note]
+    assert not checked[-1].priority and notes.warnings
+
+
+def test_novel_physical_change_needs_independent_support_even_after_proof():
+    from ai_episode_reviewer.pacing import Timing
+
+    video, notes = episode(), draft()
+    video.timing = [Timing(i, i + 1, 0.01, 0.5) for i in range(6)]
+    change = edit(
+        5, "Restore the jacket collar.", category="character_consistency", support=[0]
+    )
+    api = SimpleNamespace(
+        openai=AsyncMock(
+            return_value=panel.Verdict(keep=[], edits=[change]).model_dump_json()
+        )
+    )
+    checked = asyncio.run(panel.proofread(api, video, notes, video.frames, [], Usage()))
+    assert checked and not panel.assemble(video, notes, video.frames, checked).issues
+    notes.items = [("Compare", proposal(5.5, "Collar changes.", "continuity"))]
+    assert panel.assemble(video, notes, video.frames, checked).evidence_seconds == [
+        [0.5, 5.5]
+    ]

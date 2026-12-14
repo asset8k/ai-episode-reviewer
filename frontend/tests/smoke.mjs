@@ -14,10 +14,16 @@ try {
     requests++;
     await route.fulfill({
       json: {
-        priority_indices: [1],
-        evidence_seconds: [[], [0.8, 2.2], [], []],
-        disputed_indices: [2],
+        priority_indices: [2],
+        evidence_seconds: [[], [], [0.8, 2.2], [], []],
+        disputed_indices: [3],
         issues: [
+          {
+            timestamp: 0.2,
+            category: "audio",
+            severity: "minor",
+            description: "Check the opening line.",
+          },
           {
             timestamp: 1.2,
             category: "story",
@@ -62,8 +68,8 @@ try {
   await page.getByRole("button", { name: "Start review" }).click();
   await page.getByText(/2 transcribed clips/).waitFor();
   await page.getByText(/incomplete/).waitFor();
-  assert.equal(await page.locator(".finding").count(), 4);
-  assert.equal(await page.getByRole("button", { name: "All 4" }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".finding").count(), 5);
+  assert.equal(await page.getByRole("button", { name: "All 5" }).getAttribute("aria-pressed"), "true");
   await page.getByRole("button", { name: "Priority 1" }).click();
   await page.locator(".finding").click();
   await page.waitForFunction(
@@ -77,14 +83,23 @@ try {
   await page.waitForFunction(
     () => Math.abs(document.querySelector("video").currentTime - 0.8) < 0.05,
   );
-  await page.getByRole("button", { name: "All 4" }).click();
+  await page.getByRole("button", { name: "All 5" }).click();
   await page.getByText("Unchecked", { exact: true }).waitFor();
   await page.getByText(/AI checks disagree/).waitFor();
-  assert.equal(await page.locator(".finding").count(), 4);
-  await page.getByText(/Press play to listen/).click();
-  await page.waitForFunction(
-    () => Math.abs(document.querySelector("video").currentTime - 3) < 0.05,
-  );
+  assert.equal(await page.locator(".finding").count(), 5);
+  assert.equal(await page.getByText(/Press play to listen/).count(), 2);
+  for (const [line, label, expected] of [
+    ["Bring up the voice.", "00:03.0", 2.55],
+    ["Check the opening line.", "00:00.2", 0],
+  ]) {
+    const finding = page.locator(".finding").filter({ hasText: line });
+    await finding.click();
+    await page.waitForFunction((target) => {
+      const video = document.querySelector("video");
+      return !video.seeking && Math.abs(video.currentTime - target) < 0.01;
+    }, expected);
+    assert.equal(await finding.locator("time").textContent(), label);
+  }
   assert.equal(await page.getByText("Unchecked", { exact: true }).count(), 1);
   await page.getByText("Hold the reaction.").click();
   await page.getByRole("button", { name: "Priority 1" }).click();

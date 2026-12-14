@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import Decimal
 from math import ceil
 
-from pydantic import StrictBool, StrictInt, ValidationError
+from pydantic import PrivateAttr, StrictBool, StrictInt, ValidationError
 
 from .baseline import Frame
 from .direction import boards
@@ -16,7 +17,7 @@ from .pacing import credible_duration, slow_holds
 from .providers import ProviderError, Providers
 from .review_types import Episode, NarrativeReview, Proposals, distinct_priorities
 from .schemas import Category, Issue, Schema
-from .usage import LUNA, RATES, TARGET_USD, TERRA, Usage
+from .usage import LUNA, TERRA, Usage, estimate_request
 
 
 class Edit(Schema):
@@ -26,6 +27,8 @@ class Edit(Schema):
     note: str
     priority: StrictBool
     critical: StrictBool
+    # Providers cannot set provenance through the response schema.
+    _confirmed: bool = PrivateAttr(default=False)
 
 
 class Selection(Schema):
@@ -90,7 +93,8 @@ def windows(episode: Episode, draft: Proposals, shots: list[Frame]) -> list[Wind
         ]
         pairs.sort(
             key=lambda p: (
-                not any(x[0] == "Compare" for x in hints.get(ids[p.after], []))
+                not any(x[0] == "Compare" for x in hints.get(ids[p.after], [])),
+                not p.focus,
             )
         )
         pairs = pairs[:6]
@@ -123,7 +127,7 @@ def windows(episode: Episode, draft: Proposals, shots: list[Frame]) -> list[Wind
             parts.extend(
                 [
                     text_part(
-                        f"Possible comparison, left shot {ids[p.before]}, right {ids[p.after]} · {p.kind}. Verify same subject."
+                        f"Possible comparison, left shot {ids[p.before]}, right {ids[p.after]} · {p.kind}. Search cue only: {p.focus}. Verify same subject."
                     ),
                     photo(p.url, "high"),
                 ]
@@ -174,26 +178,37 @@ def grounded(edits: list[Edit], window: Window) -> list[Edit]:
     return accepted
 
 
-def estimate(parts: list[dict], model: str, output: int) -> Decimal:
-    # Reserve for the schema, full allowed output, images and untrusted text.
-    inputs = 450 + sum(
-        len(p["text"].encode()) // 3 + 6
-        if p["type"] == "input_text"
-        else (560 if p["detail"] == "high" else 280)
-        for p in parts
+def estimate(
+    parts: list[dict], model: str, output: int, response: type[Schema]
+) -> Decimal:
+    return estimate_request(model, parts, output, schema=response.model_json_schema())
+
+
+def fix_key(edit: Edit) -> tuple[int, str, tuple[str, ...]]:
+    """Merge obvious rephrasings without suppressing other work on the same shot."""
+    aliases = {"tighten": "trim", "shorten": "trim", "lengthen": "extend"}
+    words = re.findall(r"[\w']+", edit.note.casefold())
+    key = tuple(
+        aliases.get(w, w) for w in words if w not in {"this", "the", "same", "a", "an"}
     )
-    a, b = RATES[model]
-    return (inputs * a + output * b) / 1_000_000
+    return edit.shot, edit.category, key
 
 
-async def resolve(
+def distinct(edits: list[Edit]) -> list[Edit]:
+    unique = {}
+    for edit in edits:
+        unique.setdefault(fix_key(edit), edit)
+    return list(unique.values())
+
+
+async def resolve[Result: Schema](
     api: Providers,
     model: str,
     parts: list[dict],
     usage: Usage,
-    response: type[Selection],
+    response: type[Result],
     limit: int,
-):
+) -> Result | None:
     try:
         raw = await api.openai(
             model, parts, usage, schema=response.model_json_schema(), max_tokens=limit
@@ -209,10 +224,11 @@ async def reconcile(
     draft: Proposals,
     edits: list[Edit],
     usage: Usage,
+    *,
+    challenged: set[int] | None = None,
 ) -> list[Edit]:
-    # A fresh, inexpensive whole-cut pass sees across the window seams. Preserve
-    # the checked set on bad identifiers, truncation, outage or budget exhaustion.
-    remaining = TARGET_USD - usage.estimated_usd
+    """Append whole-cut leads. Only Terra can act on objections or additions."""
+    remaining = usage.remaining_usd
     if remaining < Decimal("0.002"):
         return edits
     parts = [text_part(RECONCILE)]
@@ -224,11 +240,12 @@ async def reconcile(
             + json.dumps(rows, ensure_ascii=False)
         )
     )
-    limit = 1024
-    model = TERRA if estimate(parts, TERRA, limit) <= remaining else LUNA
-    if estimate(parts, model, limit) > remaining:
+    # Leave room for the review of every local ID as well as the six additions.
+    # Long timelines can exhaust a short output cap before returning valid JSON.
+    limit = 2048
+    if estimate(parts, LUNA, limit, CrossCheck) > remaining:
         return edits
-    result = await resolve(api, model, parts, usage, CrossCheck, limit)
+    result = await resolve(api, LUNA, parts, usage, CrossCheck, limit)
     if not result or not set(result.drop) <= set(range(len(edits))):
         draft.warnings.append("Whole-cut check unavailable. Kept the sequence reviews.")
         return edits
@@ -237,7 +254,9 @@ async def reconcile(
     if result.edits and not extra:
         draft.warnings.append("Invalid whole-cut evidence. Kept the sequence reviews.")
         return edits
-    return [e for i, e in enumerate(edits) if i not in result.drop] + extra
+    if challenged is not None:
+        challenged.update(result.drop)
+    return distinct(edits + extra)
 
 
 def playback_windows(
@@ -285,20 +304,18 @@ async def playback(
     shots: list[Frame],
     edits: list[Edit],
     usage: Usage,
+    *,
+    challenged: set[int] | None = None,
 ) -> list[Edit]:
     """Revisit coverage without letting one sequence discard a neighbor's edits."""
     sections = await asyncio.to_thread(playback_windows, draft, shots, edits)
     limit = 1480
-    remaining = TARGET_USD - usage.estimated_usd
+    remaining = usage.remaining_usd
 
-    def reserve(model):
-        return sum(estimate(w.parts, model, limit) for w in sections)
-
-    model = TERRA if reserve(TERRA) <= remaining else LUNA
-    if reserve(model) > remaining:
+    if sum(estimate(w.parts, LUNA, limit, CrossCheck) for w in sections) > remaining:
         return edits
     results = await asyncio.gather(
-        *(resolve(api, model, w.parts, usage, CrossCheck, limit) for w in sections)
+        *(resolve(api, LUNA, w.parts, usage, CrossCheck, limit) for w in sections)
     )
     drops = set()
     extra = []
@@ -318,49 +335,168 @@ async def playback(
         draft.warnings.append(
             "Some playback checks were unavailable. Kept the previous edits for those shots."
         )
-    # A shorter context can lose the evidence behind a priority note.
-    # Keep it and avoid publishing another fix for the same shot and category.
-    kept = [
-        e for i, e in enumerate(edits) if i not in drops or e.priority or e.critical
-    ]
-    occupied = {(e.shot, e.category) for e in kept}
-    for e in extra:
-        key = (e.shot, e.category)
-        if key in occupied:
-            continue
-        if model == LUNA and not e.priority and not e.critical:
-            continue
-        occupied.add(key)
-        kept.append(e)
-    return kept
+    if challenged is not None:
+        challenged.update(drops)
+    # Keep the entire initial prefix stable. Only a valid final decision may remove it.
+    return distinct(edits + extra)
 
 
 class Verdict(Selection):
     keep: list[StrictInt]
 
 
+PROOF_WIDTH = 20
+PROOF_LIMIT = 1408
+MIN_PROOF_LIMIT = 800
+# Planning allowance per final read, released before the actual requests.
+PROOF_ALLOWANCE = Decimal("0.016")
+
+
 def proof_windows(
-    episode: Episode, draft: Proposals, shots: list[Frame], edits: list[Edit]
+    episode: Episode,
+    draft: Proposals,
+    shots: list[Frame],
+    edits: list[Edit],
+    *,
+    challenged: set[int] | None = None,
+    lead_count: int | None = None,
 ) -> list[Window]:
-    sections = playback_windows(draft, shots, edits, width_limit=16, prompt=REFEREE)
+    sections = playback_windows(
+        draft, shots, edits, width_limit=PROOF_WIDTH, prompt=REFEREE
+    )
+    hints = hypotheses(episode, draft, shots)
+    ids = {f.timestamp: i for i, f in enumerate(shots)}
     for w in sections:
-        # Include motion samples for disputed timing and performance claims.
-        candidates = sorted({e.shot for e in edits if w.start <= e.shot < w.stop})
-        strips = [
-            (i, episode.detail.strips.get(shots[i].timestamp)) for i in candidates
+        owned = {i: e for i, e in enumerate(edits) if w.start <= e.shot < w.stop}
+        targets = {e.shot for e in owned.values()}
+        disputed = {e.shot for i, e in owned.items() if challenged and i in challenged}
+        # The local editor may have relied on a much earlier view. Show it again
+        # outside the timeline, rather than presenting it as the preceding shot.
+        refs = {i for e in owned.values() for i in e.support} - w.visible
+        if refs:
+            w.parts.append(
+                text_part(
+                    "Separate reference shots only. Gaps in IDs are omitted footage."
+                )
+            )
+            w.parts.extend(boards(shots, [], ids=sorted(refs)))
+            w.visible.update(refs)
+
+        pairs = [
+            p
+            for p in episode.detail.comparisons
+            if w.start <= ids.get(p.after, -1) < w.stop and p.before in ids
         ]
-        samples = [(i, s) for i, s in strips if s]
-        samples.sort(key=lambda pair: -len(pair[1].times))
-        for i, s in samples[:4]:
+        pairs.sort(
+            key=lambda p: (
+                not any(h[0] == "Compare" for h in hints.get(ids[p.after], [])),
+                not p.focus,
+                ids[p.after] not in targets,
+            )
+        )
+        for p in pairs[:2]:
+            a, b = ids[p.before], ids[p.after]
+            w.visible.add(a)
             w.parts.extend(
                 [
                     text_part(
-                        f"More samples WITHIN shot {i}, across then down. Ignore empty padding."
+                        f"Comparison only. Left #{a}, right #{b}. {p.kind}. Verify identity and action first. Search cue only: {p.focus}"
                     ),
-                    photo(s.url),
+                    photo(p.url, "high"),
                 ]
             )
+        inserts = [
+            i
+            for i in range(w.start, w.stop)
+            if shots[i].timestamp in episode.detail.inserts
+        ]
+        inserts.sort(
+            key=lambda i: ("possible title" not in shots[i].context, i not in targets)
+        )
+        for i in inserts[:2]:
+            w.parts.extend(
+                [
+                    text_part(f"Enlargement of #{i}"),
+                    photo(episode.detail.inserts[shots[i].timestamp], "high"),
+                ]
+            )
+
+        # Include motion even for overlooked shots, especially those with
+        # competing assessments of their timing and performance.
+        samples = [
+            (i, episode.detail.strips[shots[i].timestamp])
+            for i in range(w.start, w.stop)
+            if shots[i].timestamp in episode.detail.strips
+        ]
+        samples.sort(
+            key=lambda pair: (
+                pair[0] not in disputed,
+                pair[0] not in targets,
+                -len(hints.get(pair[0], [])),
+                -len(pair[1].times),
+            )
+        )
+        for i, strip in samples[:4]:
+            times = ", ".join(f"{t:.2f}" for t in strip.times)
+            w.parts.extend(
+                [
+                    text_part(
+                        f"WITHIN #{i}, across then down at {times}s. Ignore padding."
+                    ),
+                    photo(strip.url),
+                ]
+            )
+
+        # Retain the original diagnosis even if a rewrite reduced it to generic advice.
+        alternatives = {}
+        for i in range(w.start, w.stop):
+            rows = sorted(
+                hints.get(i, []),
+                key=lambda row: row[0] not in {"Compare", "Rhythm", "Director"},
+            )
+            chosen = {}
+            for reader, text in rows:
+                chosen.setdefault(reader, text[:220])
+            if chosen:
+                alternatives[i] = list(chosen.items())[:3]
+        w.parts.append(
+            text_part(
+                "Additional evidence to check. Objections and alternative readings are unverified. "
+                "Only the numbered existing list accepts keep IDs.\n"
+                + json.dumps(
+                    {
+                        "challenged_note_ids": sorted(
+                            set(owned) & (challenged or set())
+                        ),
+                        "second_opinion_note_ids": [
+                            i
+                            for i in owned
+                            if lead_count is not None and i >= lead_count
+                        ],
+                        "supporting_shots_by_note": {
+                            i: e.support for i, e in owned.items() if e.support
+                        },
+                        "alternative_readings_by_shot": alternatives,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        )
     return sections
+
+
+def proof_limit(pending: list[Window], remaining: Decimal) -> int:
+    """Share spare output capacity when a shorter answer can cover every shot."""
+    full = sum(estimate(w.parts, TERRA, PROOF_LIMIT, Verdict) for w in pending)
+    if full <= remaining:
+        return PROOF_LIMIT
+    minimum = sum(estimate(w.parts, TERRA, MIN_PROOF_LIMIT, Verdict) for w in pending)
+    if minimum > remaining:
+        # Even the shortest answers cannot all fit. Reassess after this batch.
+        return PROOF_LIMIT
+    return MIN_PROOF_LIMIT + int(
+        (PROOF_LIMIT - MIN_PROOF_LIMIT) * (remaining - minimum) / (full - minimum)
+    )
 
 
 async def proofread(
@@ -370,61 +506,91 @@ async def proofread(
     shots: list[Frame],
     edits: list[Edit],
     usage: Usage,
+    *,
+    lead_count: int | None = None,
+    challenged: set[int] | None = None,
 ) -> list[Edit]:
-    # Keep a buffer for variable request costs. Skip optional work as a unit.
-    remaining = TARGET_USD - usage.estimated_usd - Decimal("0.012")
-    if remaining <= 0 or not edits:
-        return edits
-    sections = await asyncio.to_thread(proof_windows, episode, draft, shots, edits)
-    limit = 1408
+    """Reprice after each pair of requests, protecting only the initial verified prefix."""
+    if lead_count is None:
+        lead_count = len(edits)
+    sections = await asyncio.to_thread(
+        proof_windows,
+        episode,
+        draft,
+        shots,
+        edits,
+        challenged=challenged,
+        lead_count=lead_count,
+    )
+    # Alternate ends so tight budgets still cover the opening and the payoff.
+    pending = []
+    for i in range((len(sections) + 1) // 2):
+        pending.append(sections[i])
+        if i != len(sections) - 1 - i:
+            pending.append(sections[-1 - i])
+    reports = {}
+    while pending:
+        remaining = usage.remaining_usd
+        shared_limit = proof_limit(pending, remaining)
+        batch = []
+        for w in pending:
+            limit = shared_limit
+            price = estimate(w.parts, TERRA, limit, Verdict)
+            if price > remaining and not batch:
+                limit = MIN_PROOF_LIMIT
+                price = estimate(w.parts, TERRA, limit, Verdict)
+            if price <= remaining:
+                batch.append((w, limit))
+                remaining -= price
+            if len(batch) == 2:
+                break
+        if not batch:
+            break
+        results = await asyncio.gather(
+            *(resolve(api, TERRA, w.parts, usage, Verdict, limit) for w, limit in batch)
+        )
+        for (w, _), result in zip(batch, results, strict=True):
+            pending.remove(w)
+            reports[w.start] = result
 
-    # The smaller model confused neighboring panels with split screens
-    # in development. This last check is optional and uses Terra only.
-    if sum(estimate(w.parts, TERRA, limit) for w in sections) > remaining:
-        return edits
-    gate = asyncio.Semaphore(4)
-
-    async def check(w):
-        async with gate:
-            return await resolve(api, TERRA, w.parts, usage, Verdict, limit)
-
-    results = await asyncio.gather(*(check(w) for w in sections))
     kept = []
-    failed = False
-    rhythm = {n.timestamp for reader, n in draft.items if reader == "Rhythm"}
-    for w, report in zip(sections, results, strict=True):
-        owned = {i for i, e in enumerate(edits) if w.start <= e.shot < w.stop}
-        if report is None or not set(report.keep) <= owned:
-            failed = True
-            kept.extend(edits[i] for i in sorted(owned))
+    failed = skipped = 0
+    for w in sections:
+        owned = {i: e for i, e in enumerate(edits) if w.start <= e.shot < w.stop}
+        report = reports.get(w.start)
+        extra = grounded(report.edits, w) if report else []
+        if (
+            report is None
+            or not set(report.keep) <= owned.keys()
+            or len(extra) != len(report.edits)
+            or len(extra) > 7
+        ):
+            skipped += int(w.start not in reports)
+            failed += int(w.start in reports)
+            kept.extend(e for i, e in owned.items() if i < lead_count)
             continue
-        extra = grounded(report.edits[:7], w)
-        if report.edits and not extra:
-            failed = True
-            kept.extend(edits[i] for i in sorted(owned))
-            continue
-        # A later still cannot disprove a fleeting cut or obscured insert
-        # identified independently in the rhythm pass. Require a short shot.
-        replacements = {(e.shot, e.category) for e in extra}
-        for i in sorted(owned):
-            e = edits[i]
-            short = (
-                len(episode.timing) == len(shots)
-                and episode.timing[e.shot].seconds <= 1.5
-            )
-            timed = short and (
-                e.priority
-                or shots[e.shot].timestamp in rhythm
-                or episode.timing[e.shot].seconds < 0.75
-            )
-            if (i in report.keep or timed) and (e.shot, e.category) not in replacements:
-                kept.append(e)
-        kept.extend(extra)
+        # Explicitly rejected notes stay rejected, including short or priority ones.
+        # A new acting fix must not erase a kept timing fix on the same shot.
+        approved = list(extra)
+        for i in sorted(set(report.keep)):
+            item = owned[i]
+            if i >= lead_count:
+                # A second opinion must be reissued by the final editor to earn priority.
+                item = item.model_copy(update={"priority": False, "critical": False})
+            approved.append(item)
+        for item in approved:
+            checked = item.model_copy()
+            checked._confirmed = True
+            kept.append(checked)
     if failed:
         draft.warnings.append(
             "Some final checks failed. Kept the earlier edits for those shots."
         )
-    return kept
+    if skipped:
+        draft.warnings.append(
+            f"Final verification skipped {skipped} of {len(sections)} sequences for budget. Kept earlier checks."
+        )
+    return distinct(kept)
 
 
 def supported_edits(
@@ -454,7 +620,13 @@ def supported_edits(
             continue
         if e.category in physical and e.shot not in changes:
             continue
-        if seen and e.shot not in seen and not e.critical and timing.seconds > 1.5:
+        corroborated = e._confirmed and any(i != e.shot for i in e.support)
+        if (
+            seen
+            and e.shot not in seen
+            and not (corroborated or e.critical)
+            and timing.seconds > 1.5
+        ):
             continue
         accepted.append(e)
     return accepted
@@ -531,14 +703,18 @@ async def commission(
     sections = await asyncio.to_thread(windows, episode, draft, shots)
     # Reserve all lower-cost windows first, then upgrade the busiest ones.
     limit = 1344
-    costs = [estimate(w.parts, LUNA, limit) for w in sections]
-    slack = TARGET_USD - usage.estimated_usd - sum(costs)
+    costs = [estimate(w.parts, LUNA, limit, Selection) for w in sections]
+    slack = usage.remaining_usd - sum(costs)
     if slack < 0:
         raise ProviderError("Insufficient budget to verify visual findings")
+    # Protect Terra final reads and low-cost discovery before upgrading any
+    # local lead. The provider still preflights each actual request separately.
+    proof_pool = PROOF_ALLOWANCE * ceil(len(shots) / PROOF_WIDTH)
+    slack -= proof_pool + Decimal("0.010")
     models = [LUNA] * len(sections)
     for i in sorted(range(len(sections)), key=lambda j: -costs[j]):
-        upgrade = estimate(sections[i].parts, TERRA, limit) - costs[i]
-        if upgrade <= slack - Decimal("0.003"):
+        upgrade = estimate(sections[i].parts, TERRA, limit, Selection) - costs[i]
+        if upgrade <= slack:
             models[i] = TERRA
             slack -= upgrade
     reports = await asyncio.gather(
@@ -560,7 +736,21 @@ async def commission(
         draft.warnings.append(
             f"Visual verification incomplete for {failures} of {len(sections)} sequences."
         )
-    edits = await reconcile(api, shots, draft, edits, usage)
-    edits = await playback(api, draft, shots, edits, usage)
-    edits = await proofread(api, episode, draft, shots, edits, usage)
+    edits = distinct(edits)
+    lead_count = len(edits)
+    challenged: set[int] = set()
+    # Do not spend the last affordable final read on more suggestions.
+    with usage.reserve(min(usage.remaining_usd, proof_pool)):
+        edits = await reconcile(api, shots, draft, edits, usage, challenged=challenged)
+        edits = await playback(api, draft, shots, edits, usage, challenged=challenged)
+    edits = await proofread(
+        api,
+        episode,
+        draft,
+        shots,
+        edits,
+        usage,
+        lead_count=lead_count,
+        challenged=challenged,
+    )
     return assemble(episode, draft, shots, edits)

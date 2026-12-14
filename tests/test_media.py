@@ -163,6 +163,10 @@ def test_review_endpoint(tmp_path, monkeypatch):
             assert has_line and "story editor" in prompt
             assert body["max_output_tokens"] == 2048
             assert sum(p["type"] == "input_image" for p in parts) == 2
+        elif output["schema"]["title"] == "Memory":
+            assert sum(p["type"] == "input_image" for p in parts) == 2
+            assert not any("cut boundary" in p.get("text", "") for p in parts)
+            assert "shot 1.00-2.00s" in parts[3]["text"]
         else:
             assert sum(p["type"] == "input_image" for p in parts) == 4
             assert parts[3]["text"].startswith("Frame 1 at 0.900s · cut boundary")

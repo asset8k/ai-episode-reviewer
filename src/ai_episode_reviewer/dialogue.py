@@ -2,7 +2,7 @@
 
 import asyncio
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 
 import numpy as np
@@ -18,8 +18,11 @@ from .usage import Usage
 @dataclass(frozen=True)
 class AudioClip:
     bounds: Clip
-    wav: bytes
+    wav: bytes = field(repr=False)
     speech: Speech | None = None
+    # One shared, immutable recording for playback context. ASR still receives
+    # only the individual WAV above. Never copy the recording per window.
+    source_pcm: bytes | None = field(default=None, repr=False, compare=False)
 
 
 def quiet_boundary(windows: list[AudioWindow], start: int, cuts: set[int]) -> int:
@@ -47,8 +50,10 @@ def split_audio(
     clips = []
     with wave.open(str(media.wav), "rb") as source:
         scores = None
+        source_pcm = None
         if analyze_speech:
-            pcm = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
+            source_pcm = source.readframes(source.getnframes())
+            pcm = np.frombuffer(source_pcm, dtype="<i2")
             scores = voice_activity(pcm)
         windows = media.audio_windows
         start = 0
@@ -94,7 +99,7 @@ def split_audio(
                 else None
             )
             target = uncertain if fallback else clips
-            target.append(AudioClip(bounds, buf.getvalue(), speech))
+            target.append(AudioClip(bounds, buf.getvalue(), speech, source_pcm))
     return clips
 
 

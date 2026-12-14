@@ -13,6 +13,9 @@ class Timing:
     end: float
     motion: float
     brightness: float
+    faces: int | None = None
+    peak_speed: float = 0
+    similar_to_previous: bool = False
 
     @property
     def seconds(self) -> float:
@@ -36,11 +39,20 @@ _WORDS = [
 ]
 
 
-def credible_duration(text: str, shot: Timing) -> bool:
+def credible_duration(
+    text: str, shot: Timing, *, neighbor: Timing | None = None
+) -> bool:
     """Validate explicit descriptions of this shot. Allow rounding and edit proposals."""
+    duration = shot.seconds
+    if neighbor and re.search(
+        r"\b(?:across|over|for) (?:both|the two)\b", text, re.IGNORECASE
+    ):
+        if min(abs(shot.end - neighbor.start), abs(neighbor.end - shot.start)) > 0.001:
+            return False
+        duration += neighbor.seconds
     if (
         re.search(r"\b(?:sub-second|under a second)\b", text, re.IGNORECASE)
-        and shot.seconds >= 1.05
+        and duration >= 1.05
     ):
         return False
     match = _DURATION.search(text)
@@ -53,7 +65,7 @@ def credible_duration(text: str, shot: Timing) -> bool:
     raw = match[1].lower()
     seconds = _WORDS.index(raw) if raw in _WORDS else float(raw)
     tolerance = 0.55 if "." not in raw else 0.1
-    return abs(seconds - shot.seconds) <= tolerance
+    return abs(seconds - duration) <= tolerance
 
 
 def slow_holds(timing: list[Timing], lines: list[Transcript]) -> list[int]:

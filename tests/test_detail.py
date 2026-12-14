@@ -85,7 +85,7 @@ def test_strips_and_pairs_use_time_order_and_real_images(tmp_path, monkeypatch):
         path = tmp_path / f"{i}.jpg"
         assert cv2.imwrite(str(path), np.full((160, 90, 3), 25 * i, np.uint8))
         images.append(Keyframe(timestamp=i, path=path))
-    samples = [SimpleNamespace(middle=im, sequence=images) for im in images]
+    samples = [SimpleNamespace(middle=im, sequence=images, burst=None) for im in images]
     observations = [
         Observation(timestamp=i, face_box=(10, 30, 45, 60), framing="close")
         for i in range(6)
@@ -97,7 +97,7 @@ def test_strips_and_pairs_use_time_order_and_real_images(tmp_path, monkeypatch):
         detail, "facial_motion", lambda groups: ["facial-range-test"] * len(groups)
     )
     results = detail.details(
-        SimpleNamespace(shots=samples),
+        SimpleNamespace(shots=samples, duration_seconds=6),
         SimpleNamespace(shots=observations),
         set(range(6)),
     )
@@ -209,9 +209,9 @@ def test_director_only_accepts_shown_shots_within_budget():
         ),
         '{"issues":[]}',
     ]
-    assert asyncio.run(direct(api, shots, [], Usage(), Decimal("0.178"))) == ([], False)
+    assert asyncio.run(direct(api, shots, [], Usage(), Decimal("0.196"))) == ([], False)
     api.openai.assert_not_awaited()
-    issues, ok = asyncio.run(direct(api, shots, [], Usage(), Decimal("0.170")))
+    issues, ok = asyncio.run(direct(api, shots, [], Usage(), Decimal("0.188")))
     assert len(issues) == 1 and issues[0].timestamp == 2 and ok
     for call in api.openai.await_args_list:
         assert call.args[0] == LUNA

@@ -12,7 +12,7 @@ from .baseline import Frame
 from .media.detail import Details
 from .providers import ProviderError, Providers
 from .schemas import Issue, Schema, Transcript
-from .usage import LUNA, TARGET_USD, Usage
+from .usage import LUNA, Usage
 
 BATCH_SIZE = 8
 MAX_IMAGES = 32
@@ -187,7 +187,7 @@ async def verify(
     by_time = {frame.timestamp: i for i, frame in enumerate(frames)}
     items = [(by_time[issue.timestamp], issue) for issue in issues]
     batches = [items[i : i + BATCH_SIZE] for i in range(0, len(items), BATCH_SIZE)]
-    remaining = max(Decimal(0), TARGET_USD - prior_usd - usage.estimated_usd)
+    remaining = max(Decimal(0), usage.remaining_usd - prior_usd)
     limit = min(MAX_CALLS, int(remaining // CALL_ALLOWANCE))
     # When capacity is tight, prefer groups containing important candidates.
     preferred = set(shortlist or ())

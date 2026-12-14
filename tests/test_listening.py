@@ -1,21 +1,36 @@
 import asyncio
+import base64
+import itertools
 import json
 import wave
+from dataclasses import replace
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import numpy as np
 import pytest
 
+from ai_episode_reviewer import dialogue
 from ai_episode_reviewer.config import Settings
 from ai_episode_reviewer.dialogue import AudioClip
-from ai_episode_reviewer.listening import listen, select_clips
+from ai_episode_reviewer.listening import (
+    LISTENING_USD,
+    MAX_EXCERPT,
+    MAX_WITH_CONTEXT,
+    AudioNote,
+    listen,
+    listening_excerpts,
+    phrase_time,
+    select_clips,
+)
 from ai_episode_reviewer.media.audio import RATE
+from ai_episode_reviewer.media.models import AudioWindow
 from ai_episode_reviewer.providers import ProviderError, Providers
 from ai_episode_reviewer.schemas import Clip, Transcript
-from ai_episode_reviewer.usage import ASTRA, TERRA, Usage
+from ai_episode_reviewer.usage import ASTRA, TERRA, Usage, estimate_request
 
 
 def samples(n=2):
@@ -112,7 +127,7 @@ def test_opt_out_and_budget(flag):
     assert asyncio.run(listen(api, *samples(), Usage())) == ([], None)
     setattr(api.settings, flag, True)
     usage = Usage()
-    usage.tokens(TERRA, 179000, 0)
+    usage.tokens(TERRA, 199000, 0)
     notes, warning = asyncio.run(listen(api, *samples(), usage))
     assert not notes and "budget" in warning
     api.openai.assert_not_awaited()
@@ -133,7 +148,7 @@ def test_listening_defaults_on_with_audio(monkeypatch):
     assert api.settings.audio_review_enabled
 
 
-def test_phrase_offset_has_preroll_and_falls_back_to_the_clip_start():
+def test_phrase_offset_is_precise_and_falls_back_to_the_clip_start():
     api = fake()
     api.openai.return_value = json.dumps(
         {
@@ -145,4 +160,121 @@ def test_phrase_offset_has_preroll_and_falls_back_to_the_clip_start():
     )
     notes, warning = asyncio.run(listen(api, *samples(), Usage()))
     assert warning is None
-    assert [n.timestamp for n in notes] == pytest.approx([1.78, 4])
+    assert [n.timestamp for n in notes] == pytest.approx([2, 4])
+
+
+def test_distinct_issues_on_one_phrase_survive_but_duplicates_do_not():
+    api = fake()
+    api.openai.return_value = json.dumps(
+        {
+            "issues": [
+                {"clip": 2, "offset": 1, "note": "Bring the voice forward."},
+                {"clip": 1, "offset": 1, "note": "Lift the final syllable."},
+                {"clip": 1, "offset": 1, "note": "Pause before the answer."},
+                {"clip": 1, "offset": 1, "note": "LIFT the final syllable!"},
+            ]
+        }
+    )
+    notes, warning = asyncio.run(listen(api, *samples(), Usage()))
+    assert warning is None
+    assert [(n.timestamp, n.description) for n in notes] == [
+        (1, "Lift the final syllable."),
+        (1, "Pause before the answer."),
+        (5, "Bring the voice forward."),
+    ]
+
+
+def test_unique_quoted_phrase_corrects_only_large_offset_errors():
+    lines = [
+        Transcript(start=15, end=17, text="Do you remember?"),
+        Transcript(start=18, end=21, text="What was his name?"),
+    ]
+    bounds = Clip(start=14, end=22)
+    note = AudioNote(clip=1, offset=1.0, note="Pause before “his name”.")
+    assert phrase_time(note, bounds, lines) == 19.5
+    # An accurate anchor remains more precise than the transcript interval.
+    note.offset = 6.25
+    assert phrase_time(note, bounds, lines) == 20.25
+    lines[0].text = "His name, do you remember?"
+    note.offset = 1.0
+    assert phrase_time(note, bounds, lines) == 15
+
+
+def test_original_audio_restores_weak_onsets_and_bridges_short_asr_gaps(
+    tmp_path, monkeypatch
+):
+    # Use a unique sequence of samples so duplication, compression and
+    # replacing pauses by silence would all be visible in the assertion.
+    pcm = np.arange(8 * RATE, dtype="<i2")
+    path = tmp_path / "speech.wav"
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        out.writeframes(pcm.tobytes())
+    windows = [
+        AudioWindow(start=i / 4, end=(i + 1) / 4, rms_dbfs=-20, peak_dbfs=-5)
+        for i in range(32)
+    ]
+    media = SimpleNamespace(wav=path, shots=[], audio_windows=windows)
+    scores = np.zeros(250)
+    scores[65:100] = 1
+    scores[135:220] = 1
+    monkeypatch.setattr(dialogue, "voice_activity", lambda pcm: scores)
+    clips = dialogue.split_audio(media, analyze_speech=True)
+    assert len(clips) == 2 and clips[0].bounds.start > 1.5
+    assert clips[0].bounds.end < clips[1].bounds.start
+    assert clips[0].source_pcm is clips[1].source_pcm
+    assert "source_pcm" not in repr(clips[0])
+    lines = [Transcript(**c.bounds.model_dump(), text="Some dialogue") for c in clips]
+    api = fake()
+    api.openai.return_value = (
+        '{"issues":[{"clip":1,"offset":0.5,"note":"Raise the address."}]}'
+    )
+    notes, warning = asyncio.run(listen(api, clips, lines, Usage()))
+    assert warning is None and notes[0].timestamp == 0.5
+    parts = api.openai.await_args.args[1]
+    (audio,) = [p for p in parts if p["type"] == "input_audio"]
+    raw = base64.b64decode(audio["audio_url"].partition(",")[2])
+    with wave.open(BytesIO(raw)) as wav:
+        assert wav.readframes(wav.getnframes()) == pcm.tobytes()
+
+
+def test_long_cut_keeps_chronological_excerpts_and_one_price_reservation():
+    clips, lines = samples(42)
+    raw = bytes(RATE * 2 * 260)
+    for i, c in enumerate(clips):
+        bounds = Clip(start=6 * i + 1, end=6 * i + 5)
+        clips[i] = replace(c, bounds=bounds, source_pcm=raw)
+        lines[i] = Transcript(**bounds.model_dump(), text=lines[i].text)
+    chosen = select_clips(clips, lines)
+    excerpts = listening_excerpts(chosen)
+    assert all(a.bounds.end <= b.bounds.start for a, b in itertools.pairwise(excerpts))
+    assert excerpts[-1].bounds.end > lines[-1].end
+    assert sum(c.bounds.end - c.bounds.start for c in excerpts) <= MAX_WITH_CONTEXT
+    assert max(c.bounds.end - c.bounds.start for c in excerpts) <= MAX_EXCERPT
+    assert all(
+        any(
+            r.bounds.start <= c.bounds.start and c.bounds.end <= r.bounds.end
+            for r in excerpts
+        )
+        for c in chosen
+    )
+    api = fake()
+    api.openai.return_value = '{"issues":[]}'
+    usage = Usage()
+    assert asyncio.run(listen(api, clips, lines, usage)) == ([], None)
+    api.openai.assert_awaited_once()
+    model, parts, _ = api.openai.await_args.args
+    kw = api.openai.await_args.kwargs
+    ceiling = estimate_request(
+        model,
+        parts,
+        kw["max_tokens"],
+        schema=kw["schema"],
+        audio_tokens=kw["estimated_audio_tokens"],
+    )
+    assert ceiling <= LISTENING_USD
+    # Do not spend a reservation already held by another concurrent pass.
+    with usage.reserve(Decimal("0.19")):
+        skipped, warning = asyncio.run(listen(api, clips, lines, usage))
+    assert not skipped and "budget" in warning
+    api.openai.assert_awaited_once()

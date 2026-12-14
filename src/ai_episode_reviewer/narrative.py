@@ -15,15 +15,16 @@ from .commission import commission
 from .consolidation import consolidate
 from .dialogue import audio_context, split_audio, transcribe
 from .direction import direct
-from .listening import listen
+from .listening import LISTENING_USD, listen
 from .media import preprocess
 from .media.detail import details
 from .media.vision import observe
 from .pacing import Timing
 from .providers import ProviderError, Providers
+from .recovery import recover
 from .review_types import Episode, NarrativeReview, Proposals, distinct_priorities
 from .schemas import Category, Clip, Issue, Schema, Transcript
-from .usage import LUNA, RATES, TARGET_USD, TERRA, Usage
+from .usage import LUNA, RATES, TERRA, Usage, estimate_request
 from .verification import verify
 from .visual_review import select_frames
 
@@ -45,8 +46,16 @@ def prepare(path: Path, audio: bool) -> Episode:
             details(media, observations, times),
             uncertain,
             [
-                Timing(s.start, s.end, s.motion, s.brightness)
-                for s in media.shots
+                Timing(
+                    s.start,
+                    s.end,
+                    s.motion,
+                    s.brightness,
+                    faces=obs.faces,
+                    peak_speed=s.peak_residual_speed or 0,
+                    similar_to_previous=obs.similar_run_seconds is not None,
+                )
+                for s, obs in zip(media.shots, observations.shots, strict=True)
                 if s.middle.timestamp in times
             ],
         )
@@ -284,6 +293,14 @@ def panel_enabled(episode: Episode) -> bool:
     return 5 <= count <= 120 and episode.duration <= 180
 
 
+def overview_frames(episode: Episode) -> Indexed:
+    """Sample different shots, without giving cuts with two boundary frames triple weight."""
+    mids = [(i, f) for i, f in enumerate(episode.frames) if f.context != "cut boundary"]
+    if len(mids) <= 30:
+        return mids or list(enumerate(episode.frames))[:30]
+    return [mids[round(i * (len(mids) - 1) / 29)] for i in range(30)]
+
+
 async def propose(
     api: Providers, episode: Episode, usage: Usage, *, ensemble: bool
 ) -> Proposals:
@@ -302,11 +319,7 @@ async def propose(
         warnings.append(
             f"Transcription unavailable for {failed} audio segments. Dialogue coverage is incomplete."
         )
-    indexed = list(enumerate(episode.frames))
-    stride = max(1, (len(indexed) + 29) // 30)
-    overview = indexed[::stride]
-    if overview[-1] != indexed[-1]:
-        overview.append(indexed[-1])
+    overview = overview_frames(episode)
     try:
         raw = await api.openai(
             LUNA,
@@ -346,7 +359,10 @@ async def propose(
     for name, gaps in missed.items():
         warnings.append(f"{name} unavailable for " + ", ".join(gaps))
     if episode.detail.comparisons:
-        extra = await compare_pairs(api, episode, usage)
+        listening = ensemble and len(lines) >= 2 and api.settings.audio_review_enabled
+        extra = await compare_pairs(
+            api, episode, usage, protect=LISTENING_USD if listening else Decimal(0)
+        )
         if extra is None:
             warnings.append(
                 "Detailed comparisons unavailable. Reviewed the original frames."
@@ -373,12 +389,20 @@ async def analyze_episode(
     api: Providers, episode: Episode, usage: Usage, *, classic: bool = False
 ) -> NarrativeReview:
     ensemble = not classic and panel_enabled(episode)
-    draft = await propose(api, episode, usage, ensemble=ensemble)
+    # Reserve the tail of the review before the overlapping readers start.
+    # For dense short cuts protect several Terra windows and all Luna leads.
+    shots = sum(f.context != "cut boundary" for f in episode.frames)
+    protected = Decimal("0.018")
+    if ensemble:
+        protected = min(Decimal("0.068"), Decimal("0.026") + Decimal("0.0005") * shots)
+    with usage.reserve(min(protected, usage.remaining_usd)):
+        draft = await propose(api, episode, usage, ensemble=ensemble)
     lines, warnings = draft.lines, draft.warnings
     if ensemble:
         if not lines:
             warnings.append("Visual review only. No transcript available.")
-        return await commission(api, episode, draft, usage)
+        base = await commission(api, episode, draft, usage)
+        return await recover(api, episode, draft, base, usage)
     issues = [n for _, n in draft.items]
     issues, shortlist, consolidated = await consolidate(api, issues, usage)
     if not consolidated:
@@ -464,7 +488,7 @@ async def final_cut(
     )
     # Estimate conservatively from measured low-detail frame input. Allow room
     # for up to two verification batches on any new claims.
-    remaining = TARGET_USD - prior_usd - usage.estimated_usd
+    remaining = usage.remaining_usd - prior_usd
     estimated_inputs = 300 * len(mids) + len(prompt.encode()) // 2 + 1000
     output_limit = 1536
 
@@ -528,7 +552,7 @@ class Differences(Schema):
 
 
 async def compare_pairs(
-    api: Providers, episode: Episode, usage: Usage
+    api: Providers, episode: Episode, usage: Usage, *, protect: Decimal = Decimal(0)
 ) -> list[Issue] | None:
     """Review high-resolution comparisons independently of the shot review."""
     pairs = episode.detail.comparisons
@@ -540,13 +564,14 @@ async def compare_pairs(
             [
                 {
                     "type": "input_text",
-                    "text": f"Pair {i}, {pair.kind}. Left {pair.before:.2f}s, right {pair.after:.2f}s.",
+                    "text": f"Pair {i}, {pair.kind}. Search cue only: {pair.focus}. Left {pair.before:.2f}s, right {pair.after:.2f}s.",
                 },
                 {"type": "input_image", "image_url": pair.url, "detail": "high"},
             ]
         )
     # Leave room for verification, listening and the whole-cut ranking.
-    model = TERRA if usage.estimated_usd <= TARGET_USD - Decimal("0.058") else LUNA
+    cost = estimate_request(TERRA, parts, 1024, schema=Differences.model_json_schema())
+    model = TERRA if usage.remaining_usd >= cost + protect + Decimal("0.008") else LUNA
     try:
         raw = await api.openai(
             model, parts, usage, schema=Differences.model_json_schema(), max_tokens=1024
@@ -582,7 +607,7 @@ async def second_read(
     shots = [f for f in episode.frames if f.context != "cut boundary"]
     if not 5 <= len(shots) <= 96:
         return review
-    remaining = TARGET_USD - usage.estimated_usd - prior_usd
+    remaining = usage.remaining_usd - prior_usd
     if remaining < Decimal("0.006"):
         return review
     # A negative VAD score can still be speech under music. Only transcribe

@@ -1,14 +1,30 @@
 """Explicit, single-attempt calls. No credentials or media in logs."""
 
+import asyncio
+
 import httpx
+from pydantic import ValidationError
 
 from .config import Settings
 from .schemas import Clip, Transcript
-from .usage import ASTRA, LUNA, TERRA, TRANSCRIBE, Usage
+from .usage import (
+    ASTRA,
+    LUNA,
+    TERRA,
+    TRANSCRIBE,
+    BudgetExceeded,
+    Usage,
+    estimate_request,
+    transcription_cost,
+)
 
 
 class ProviderError(RuntimeError):
     pass
+
+
+class UnconfirmedRequest(ProviderError):
+    """A request may have been processed despite a missing response."""
 
 
 class Providers:
@@ -29,9 +45,11 @@ class Providers:
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Provider HTTP {exc.response.status_code}") from None
+            status = exc.response.status_code
+            kind = UnconfirmedRequest if status >= 500 else ProviderError
+            raise kind(f"Provider HTTP {status}") from None
         except (httpx.RequestError, ValueError):
-            raise ProviderError("Provider connection or response failed") from None
+            raise UnconfirmedRequest("Provider connection or response failed") from None
 
     async def openai(
         self,
@@ -61,25 +79,53 @@ class Providers:
                     "schema": schema,
                 }
             }
-        result = await self._post("https://api.openai.com/v1/responses", json=payload)
-        counts = result["usage"]
-        inputs = counts["input_tokens"]
-        detail = counts.get("input_tokens_details") or {}
-        usage.tokens(
+        cost = estimate_request(
             model,
-            inputs,
-            counts["output_tokens"],
-            audio_tokens=detail.get("audio_tokens")
-            or min(inputs, estimated_audio_tokens),
+            content,
+            max_tokens,
+            schema=schema,
+            audio_tokens=estimated_audio_tokens,
         )
-        text = "".join(
-            part["text"]
-            for item in result["output"]
-            if item["type"] == "message"
-            for part in item["content"]
-            if part["type"] == "output_text"
-        )
-        if result["status"] != "completed" or not text:
+        try:
+            with usage.reserve(cost):
+                result = await self._post(
+                    "https://api.openai.com/v1/responses", json=payload
+                )
+                counts = result["usage"]
+                inputs = counts["input_tokens"]
+                detail = counts.get("input_tokens_details") or {}
+                usage.tokens(
+                    model,
+                    inputs,
+                    counts["output_tokens"],
+                    audio_tokens=detail.get("audio_tokens")
+                    or min(inputs, estimated_audio_tokens),
+                )
+        except BudgetExceeded as exc:
+            raise ProviderError(str(exc)) from exc
+        except asyncio.CancelledError:
+            usage.uncertain += cost
+            raise
+        except (
+            KeyError,
+            UnconfirmedRequest,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            usage.uncertain += cost
+            raise ProviderError("OpenAI usage unavailable") from exc
+        try:
+            text = "".join(
+                part["text"]
+                for item in result["output"]
+                if item["type"] == "message"
+                for part in item["content"]
+                if part["type"] == "output_text"
+            )
+        except (KeyError, TypeError) as exc:
+            raise ProviderError("Invalid OpenAI output") from exc
+        if result.get("status") != "completed" or not text:
             raise ProviderError("Incomplete OpenAI output")
         return text
 
@@ -90,10 +136,22 @@ class Providers:
             return None
         if not 0 < len(wav) <= 25_000_000:
             raise ValueError("Expected a WAV clip of at most 25 MB")
-        result = await self._post(
-            "https://api.openai.com/v1/audio/transcriptions",
-            data={"model": TRANSCRIBE},
-            files={"file": ("clip.wav", wav, "audio/wav")},
-        )
-        usage.audio(clip.end - clip.start)
-        return Transcript(**clip.model_dump(), text=result["text"])
+        duration = clip.end - clip.start
+        cost = transcription_cost(duration)
+        try:
+            with usage.reserve(cost):
+                result = await self._post(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    data={"model": TRANSCRIBE},
+                    files={"file": ("clip.wav", wav, "audio/wav")},
+                )
+                usage.audio(duration)
+        except BudgetExceeded as exc:
+            raise ProviderError(str(exc)) from exc
+        except (UnconfirmedRequest, asyncio.CancelledError):
+            usage.uncertain += cost
+            raise
+        try:
+            return Transcript(**clip.model_dump(), text=result["text"])
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise ProviderError("Invalid transcription output") from exc

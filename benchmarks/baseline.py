@@ -1,4 +1,4 @@
-"""Dry-run by default. Only the explicitly labeled development cuts may be sent."""
+"""Dry-run on development cuts by default. A live holdout requires both flags."""
 
 import argparse
 import asyncio
@@ -15,16 +15,23 @@ from ai_episode_reviewer.providers import Providers
 from ai_episode_reviewer.schemas import Review
 from ai_episode_reviewer.usage import Usage
 
-from .dataset import MANIFEST, ROOT, load
+from .dataset import MANIFEST, ROOT, Split, load
 from .scoring import Run
 
 
 async def run(
-    output: Path, live: bool, narrative: bool = False, *, classic: bool = False
+    output: Path,
+    live: bool,
+    narrative: bool = False,
+    *,
+    classic: bool = False,
+    split: Split = "dev",
 ):
     if not MANIFEST.exists():
         raise ValueError("Missing private split manifest")
-    videos = [c.video for c in load().values() if c.primary and c.split == "dev"]
+    videos = [c.video for c in load().values() if c.primary and c.split == split]
+    if not videos:
+        raise ValueError(f"No primary videos labeled {split}")
     if live and output.exists():
         rows = json.loads(output.read_text())
     else:
@@ -90,6 +97,12 @@ async def run(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
+        "--split",
+        choices=["dev", "holdout"],
+        default="dev",
+        help="Review only the primary cuts of this split",
+    )
+    parser.add_argument(
         "--live",
         action="store_true",
         help="Send sampled frames (and enabled narrative audio) to OpenAI and incur API charges",
@@ -108,11 +121,14 @@ if __name__ == "__main__":
     name = "episode-review.json" if args.narrative else "luna-baseline.json"
     if args.classic:
         name = "classic-review.json"
+    if args.split == "holdout":
+        name = "holdout-" + name
     asyncio.run(
         run(
             Path("benchmarks/private") / name,
             args.live,
             args.narrative,
             classic=args.classic,
+            split=args.split,
         )
     )
